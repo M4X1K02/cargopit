@@ -27,79 +27,6 @@ const EXPECTED_SIMAPI_VERSION: u32 = 1;
 const _: () = assert!(SIMDATA_SIZE == EXPECTED_SIMDATA_SIZE);
 const _: () = assert!(SIMAPI_VERSION_VALUE == EXPECTED_SIMAPI_VERSION);
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const ASSETTO_CORSA_TOKEN: &str = "ac";
-
-    #[test]
-    fn layout_matches_submodule() {
-        assert_eq!(SIMDATA_SIZE, EXPECTED_SIMDATA_SIZE);
-        assert_eq!(std::mem::size_of::<bindings::SimData>(), SIMDATA_SIZE);
-        assert_eq!(SIMAPI_VERSION_VALUE, EXPECTED_SIMAPI_VERSION);
-    }
-
-    #[test]
-    fn game_token_and_clear_do_not_touch_shm() {
-        assert_eq!(
-            GameSession::game_id(ASSETTO_CORSA_TOKEN),
-            bindings::SimulatorEXE_SIMULATOREXE_ASSETTO_CORSA as i32
-        );
-        let mut session = GameSession::new();
-        session.clear(false).expect("clear");
-    }
-
-    #[test]
-    fn telemetry_roundtrip_preserves_view_fields() {
-        let mut bytes = vec![0u8; SIMDATA_SIZE];
-        let mut view = TelemetrySnapshot {
-            mtick: 9,
-            rpms: 4500,
-            velocity: 142,
-            gear: 4,
-            gearc: *b"3\0\0\0",
-            gas: 0.5,
-            simon: 1,
-            ..TelemetrySnapshot::default()
-        };
-        view.car[..4].copy_from_slice(b"mx5\0");
-        assert!(write_telemetry(&mut bytes, &view));
-        let parsed = read_telemetry(&bytes).expect("telemetry");
-        assert_eq!(parsed.mtick, 9);
-        assert_eq!(parsed.rpms, 4500);
-        assert_eq!(parsed.velocity, 142);
-        assert_eq!(parsed.gear, 4);
-        assert_eq!(parsed.gearc[0], b'3');
-        assert_eq!(parsed.car[0], b'm');
-        assert_eq!(parsed.gas, 0.5);
-        assert_eq!(parsed.simon, 1);
-        assert_eq!(parsed.simapiversion, SIMAPI_VERSION_VALUE as u8);
-        assert_eq!(parsed.valid, 1);
-    }
-
-    #[test]
-    fn publish_bytes_rejects_a_closed_map() {
-        let mut session = GameSession::new();
-        assert!(!session.map_open());
-        assert!(session.published_bytes().is_none());
-        assert!(!session.publish_bytes(&[0u8; 1]));
-        let mut bytes = vec![0u8; SIMDATA_SIZE];
-        assert!(!session.publish_bytes(&bytes));
-        bytes[0] = 1;
-        assert!(!session.publish_bytes(&bytes));
-    }
-
-    #[test]
-    fn ac_and_dirt_rally_2_mapping() {
-        let bin = env!("CARGOPIT_MAP_CHECK");
-        let status = std::process::Command::new(bin)
-            .status()
-            .expect("run mapping check");
-        assert!(status.success(), "{bin}");
-    }
-}
-
 pub const WHEEL_COUNT: usize = 4;
 pub const CAR_NAME_BYTES: usize = 128;
 pub const GEAR_CHAR_BYTES: usize = 3;
@@ -209,5 +136,78 @@ impl SimDataBuf {
 impl Default for SimDataBuf {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ASSETTO_CORSA_TOKEN: &str = "ac";
+
+    #[test]
+    fn layout_matches_submodule() {
+        assert_eq!(SIMDATA_SIZE, EXPECTED_SIMDATA_SIZE);
+        assert_eq!(std::mem::size_of::<bindings::SimData>(), SIMDATA_SIZE);
+        assert_eq!(SIMAPI_VERSION_VALUE, EXPECTED_SIMAPI_VERSION);
+    }
+
+    #[test]
+    fn game_token_and_clear_do_not_touch_shm() {
+        assert_eq!(
+            GameSession::game_id(ASSETTO_CORSA_TOKEN),
+            bindings::SimulatorEXE_SIMULATOREXE_ASSETTO_CORSA as i32
+        );
+        let mut session = GameSession::new();
+        session.clear(false).expect("clear");
+    }
+
+    #[test]
+    fn telemetry_roundtrip_preserves_view_fields() {
+        let mut bytes = vec![0u8; SIMDATA_SIZE];
+        let mut view = TelemetrySnapshot {
+            mtick: 9,
+            rpms: 4500,
+            velocity: 142,
+            gear: 4,
+            gearc: *b"3\0\0\0",
+            gas: 0.5,
+            simon: 1,
+            ..TelemetrySnapshot::default()
+        };
+        view.car[..4].copy_from_slice(b"mx5\0");
+        assert!(write_telemetry(&mut bytes, &view));
+        let parsed = read_telemetry(&bytes).expect("telemetry");
+        assert_eq!(parsed.mtick, 9);
+        assert_eq!(parsed.rpms, 4500);
+        assert_eq!(parsed.velocity, 142);
+        assert_eq!(parsed.gear, 4);
+        assert_eq!(parsed.gearc[0], b'3');
+        assert_eq!(parsed.car[0], b'm');
+        assert_eq!(parsed.gas, 0.5);
+        assert_eq!(parsed.simon, 1);
+        assert_eq!(parsed.simapiversion, SIMAPI_VERSION_VALUE as u8);
+        assert_eq!(parsed.valid, 1);
+    }
+
+    #[test]
+    fn publish_bytes_rejects_a_closed_map() {
+        let mut session = GameSession::new();
+        assert!(!session.map_open());
+        assert!(session.published_bytes().is_none());
+        assert!(!session.publish_bytes(&[0u8; 1]));
+        let mut bytes = vec![0u8; SIMDATA_SIZE];
+        assert!(!session.publish_bytes(&bytes));
+        bytes[0] = 1;
+        assert!(!session.publish_bytes(&bytes));
+    }
+
+    #[test]
+    fn ac_and_dirt_rally_2_mapping() {
+        let bin = env!("CARGOPIT_MAP_CHECK");
+        let status = std::process::Command::new(bin)
+            .status()
+            .expect("run mapping check");
+        assert!(status.success(), "{bin}");
     }
 }
