@@ -18,9 +18,9 @@ pub fn led_span(
     off_label: &'static str,
 ) -> Span<'static> {
     let (glyph, color, label) = if on {
-        (consts::LED_ON, theme::COLOR_OK, on_label)
+        (consts::LAMP_ON, theme::COLOR_PRESENT, on_label)
     } else {
-        (consts::LED_OFF, theme::COLOR_MUTED, off_label)
+        (consts::LAMP_OFF, theme::COLOR_MISSING, off_label)
     };
     Span::styled(
         format!(" {glyph} {name} {label} "),
@@ -30,9 +30,9 @@ pub fn led_span(
 
 pub fn led_span_compact(name: &str, on: bool) -> Span<'static> {
     let (glyph, color) = if on {
-        (consts::LED_ON, theme::COLOR_OK)
+        (consts::LAMP_ON, theme::COLOR_PRESENT)
     } else {
-        (consts::LED_OFF, theme::COLOR_MUTED)
+        (consts::LAMP_OFF, theme::COLOR_MISSING)
     };
     Span::styled(
         format!(" {glyph} {name} "),
@@ -42,11 +42,11 @@ pub fn led_span_compact(name: &str, on: bool) -> Span<'static> {
 
 pub fn simapi_span_compact(exists: bool, live: bool) -> Span<'static> {
     let (glyph, color) = if !exists {
-        (consts::LED_OFF, theme::COLOR_MUTED)
+        (consts::LAMP_OFF, theme::COLOR_MISSING)
     } else if live {
-        (consts::LED_ON, theme::COLOR_OK)
+        (consts::LAMP_ON, theme::COLOR_LIVE)
     } else {
-        (consts::LED_ON, theme::COLOR_MUTED)
+        (consts::LAMP_ON, theme::COLOR_WAIT)
     };
     Span::styled(
         format!(" {glyph} {} ", consts::LABEL_SIMAPI),
@@ -56,11 +56,15 @@ pub fn simapi_span_compact(exists: bool, live: bool) -> Span<'static> {
 
 pub fn simapi_span(exists: bool, live: bool) -> Span<'static> {
     let (glyph, color, label) = if !exists {
-        (consts::LED_OFF, theme::COLOR_MUTED, consts::SIMAPI_MISSING)
+        (
+            consts::LAMP_OFF,
+            theme::COLOR_MISSING,
+            consts::SIMAPI_MISSING,
+        )
     } else if live {
-        (consts::LED_ON, theme::COLOR_OK, consts::SIMAPI_LIVE)
+        (consts::LAMP_ON, theme::COLOR_LIVE, consts::SIMAPI_LIVE)
     } else {
-        (consts::LED_ON, theme::COLOR_MUTED, consts::SIMAPI_MAPPED)
+        (consts::LAMP_ON, theme::COLOR_WAIT, consts::SIMAPI_MAPPED)
     };
     Span::styled(
         format!(" {glyph} {} {label} ", consts::LABEL_SIMAPI),
@@ -70,8 +74,8 @@ pub fn simapi_span(exists: bool, live: bool) -> Span<'static> {
 
 pub fn presence_style(presence: &str) -> Style {
     match presence {
-        consts::PRESENCE_CONNECTED => theme::style_ok(),
-        consts::PRESENCE_MISSING => theme::style_muted(),
+        consts::PRESENCE_CONNECTED => theme::style_present(),
+        consts::PRESENCE_MISSING => theme::style_missing(),
         _ => theme::style_warn(),
     }
 }
@@ -166,7 +170,7 @@ fn overflow_style(sending: bool) -> ratatui::style::Style {
 fn game_span(game: Option<&RunningGame>, flow_frame: u64) -> Span<'static> {
     let Some(game) = game else {
         return Span::styled(
-            format!(" {} {} ", consts::LED_OFF, consts::LABEL_NO_SIM),
+            format!(" {} {} ", consts::LAMP_OFF, consts::LABEL_NO_SIM),
             theme::style_muted(),
         );
     };
@@ -182,9 +186,9 @@ fn game_link_look(game: &RunningGame, flow_frame: u64) -> (&'static str, ratatui
         return (pulse_glyph(flow_frame), theme::style_ok());
     }
     if game.status_label == consts::LABEL_TELEMETRY_RUNNING {
-        return (consts::LED_ON, theme::style_ok());
+        return (consts::LAMP_ON, theme::style_ok());
     }
-    (consts::LED_OFF, theme::style_warn())
+    (consts::LAMP_OFF, theme::style_warn())
 }
 
 fn flow_arrow(sending: bool, flow_frame: u64) -> Span<'static> {
@@ -232,9 +236,9 @@ pub fn class_presence_line(
             device.get_str(consts::KEY_DEVPATH).unwrap_or(""),
         );
         let glyph = if presence == consts::PRESENCE_CONNECTED {
-            consts::LED_ON
+            consts::LAMP_ON
         } else {
-            consts::LED_OFF
+            consts::LAMP_OFF
         };
         let mut style = presence_style(presence);
         if !device.enabled() {
@@ -244,7 +248,7 @@ pub fn class_presence_line(
     }
     if !any {
         spans.push(Span::styled(
-            consts::LED_OFF.to_string(),
+            consts::LAMP_OFF.to_string(),
             theme::style_muted(),
         ));
     }
@@ -576,7 +580,7 @@ mod tests {
         let dump = format!("{:?}", first);
         assert!(dump.contains(consts::LABEL_TELEMETRY_RUNNING));
         assert!(dump.contains(consts::SIMAPI_MAPPED));
-        assert!(dump.contains(consts::LED_ON));
+        assert!(dump.contains(consts::LAMP_ON));
     }
 
     #[test]

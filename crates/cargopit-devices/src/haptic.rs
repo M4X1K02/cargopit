@@ -612,11 +612,12 @@ impl FilterState {
 
     fn suspension_frozen(&mut self, sim: &Telemetry, dt_seconds: f64) -> bool {
         let mut same = true;
-        for index in 0..WHEEL_COUNT {
-            if sim.susp_velocity(index) != self.susp_last_velocity[index] {
+        for (index, last_velocity) in self.susp_last_velocity.iter_mut().enumerate() {
+            let velocity = sim.susp_velocity(index);
+            if velocity != *last_velocity {
                 same = false;
             }
-            self.susp_last_velocity[index] = sim.susp_velocity(index);
+            *last_velocity = velocity;
         }
         if !same {
             self.susp_frozen_seconds = 0.0;

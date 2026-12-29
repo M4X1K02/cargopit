@@ -1,28 +1,30 @@
 use ratatui::layout::{Constraint, Direction, Flex, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Cell, Clear, Gauge, List, ListItem, ListState, Paragraph, Row, Table, TableState, Wrap,
 };
 use ratatui::Frame;
 
-use crate::app::{tune_fields, App, ConfirmKind, Screen, SettingsSub};
+use crate::app::{tune_fields, App, ConfirmKind, RigFocus, Screen, SettingsSub};
 use crate::config::DeviceEntry;
 use crate::consts;
 use crate::diagnostics::{devices_healthy, health_score, Diagnostics, HealthScore};
 use crate::diagrams;
 use crate::logs;
 use crate::process::SessionKind;
-use crate::schema::{self, DeviceClass, FieldId};
+use crate::schema::{self, FieldId};
 use crate::simapi_shm;
 use crate::simd_config;
 use crate::templates;
 use crate::theme;
 
-pub fn draw(frame: &mut Frame, app: &App) {
+pub fn draw(frame: &mut Frame, app: &mut App) {
     let size = frame.area();
+    app.prepare_frame(size.width, size.height);
     if size.width < consts::MIN_TERMINAL_WIDTH || size.height < consts::MIN_TERMINAL_HEIGHT {
         draw_too_small(frame, size);
+        paint_canvas(frame);
         return;
     }
     let diag = app.diagnostics();
@@ -35,17 +37,16 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(consts::LAYOUT_TAB_HEIGHT),
+            Constraint::Length(consts::LAYOUT_HEADER_HEIGHT),
             Constraint::Min(1),
             Constraint::Length(hint_height),
             Constraint::Length(consts::LAYOUT_STATUS_HEIGHT),
             Constraint::Length(consts::LAYOUT_HELP_HEIGHT),
         ])
         .split(size);
-    draw_tabs(frame, chunks[0], app);
+    draw_header(frame, chunks[0], app, diag);
     match &app.screen {
-        Screen::Dashboard => draw_dashboard(frame, chunks[1], app, diag),
-        Screen::Devices => draw_devices(frame, chunks[1], app),
+        Screen::Rig => draw_rig(frame, chunks[1], app),
         Screen::Settings => draw_settings(frame, chunks[1], app),
         Screen::Telemetry => draw_telemetry(frame, chunks[1], app),
         Screen::Logs => draw_logs(frame, chunks[1], app),
@@ -65,6 +66,21 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     draw_status(frame, chunks[3], app, diag);
     draw_help(frame, chunks[4], app);
+    paint_canvas(frame);
+}
+
+fn paint_canvas(frame: &mut Frame) {
+    let area = frame.area();
+    let buffer = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buffer[(x, y)];
+            if cell.bg != Color::Reset {
+                continue;
+            }
+            cell.set_bg(theme::COLOR_BG);
+        }
+    }
 }
 
 fn draw_too_small(frame: &mut Frame, area: Rect) {
@@ -82,39 +98,123 @@ fn draw_too_small(frame: &mut Frame, area: Rect) {
     );
 }
 
-fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_header(frame: &mut Frame, area: Rect, app: &App, diag: &Diagnostics) {
     let mut spans = vec![
-        Span::styled(format!("{} ", consts::APP_TITLE), theme::style_title()),
-        Span::raw(consts::TAB_PAD),
+        Span::styled(consts::APP_TITLE, theme::style_title()),
+        Span::raw(consts::RIG_HEADER_GAP),
+        Span::styled(view_title(&app.screen), theme::style_tab_active()),
+        Span::raw(consts::RIG_HEADER_GAP),
+        profile_pin_span(app),
+        Span::raw(consts::RIG_HEADER_GAP),
+        phase_span(app),
+        Span::raw(consts::RIG_HEADER_GAP),
+        live_title_span(app),
     ];
-    for (index, title) in consts::TAB_TITLES.iter().enumerate() {
-        spans.extend(tab_spans(index, title, index == app.tab));
-        spans.push(Span::raw(consts::TAB_PAD));
+    if let Some(session) = play_session_line(app) {
+        spans.push(Span::raw(consts::RIG_HEADER_GAP));
+        spans.extend(session.spans);
     }
+    spans.push(Span::raw(consts::RIG_HEADER_GAP));
+    spans.push(Span::styled(
+        current_health(app, diag).label(),
+        health_label_style(current_health(app, diag)),
+    ));
     frame.render_widget(
         Paragraph::new(Line::from(spans)).block(theme::tab_bar()),
         area,
     );
 }
 
-fn tab_spans(index: usize, title: &str, active: bool) -> Vec<Span<'static>> {
-    let key = consts::TAB_KEYS[index];
-    if active {
-        return vec![
-            Span::styled(consts::TAB_PAD, theme::style_tab_active()),
-            Span::styled(consts::TAB_ACTIVE_LEFT, theme::style_tab_active()),
-            Span::styled(key, theme::style_tab_active()),
-            Span::styled(format!(" {title}"), theme::style_tab_active()),
-            Span::styled(consts::TAB_ACTIVE_RIGHT, theme::style_tab_active()),
-            Span::styled(consts::TAB_PAD, theme::style_tab_active()),
-        ];
+fn view_title(screen: &Screen) -> &'static str {
+    match screen {
+        Screen::Settings | Screen::SettingsSub(_) | Screen::SeatSweep => consts::VIEW_SETUP,
+        Screen::Telemetry => consts::VIEW_TELEMETRY,
+        Screen::Logs => consts::VIEW_LOGS,
+        _ => consts::VIEW_RIG,
     }
-    vec![
-        Span::styled(consts::TAB_PAD, theme::style_tab_inactive()),
-        Span::styled(key, theme::style_hotkey()),
-        Span::styled(format!(" {title}"), theme::style_tab_inactive()),
-        Span::styled(consts::TAB_PAD, theme::style_tab_inactive()),
-    ]
+}
+
+fn phase_span(app: &App) -> Span<'static> {
+    let phase = play_phase(app);
+    Span::styled(format!("{} {phase}", phase_lamp(phase)), phase_style(phase))
+}
+
+fn phase_lamp(phase: &str) -> &'static str {
+    if phase == consts::PHASE_IDLE {
+        return consts::LAMP_OFF;
+    }
+    consts::LAMP_ON
+}
+
+fn play_phase(app: &App) -> &'static str {
+    if app.test_running() {
+        return consts::PHASE_TEST;
+    }
+    let Some(status) = app.play_status.as_ref() else {
+        if app.pipeline_pit() {
+            return consts::PHASE_SEARCHING;
+        }
+        return consts::PHASE_IDLE;
+    };
+    if status.releasing {
+        return consts::PHASE_RELEASE;
+    }
+    if status.paused {
+        return consts::PHASE_PAUSED;
+    }
+    known_phase(&status.state)
+}
+
+fn known_phase(state: &str) -> &'static str {
+    match state {
+        consts::PHASE_SEARCHING => consts::PHASE_SEARCHING,
+        consts::PHASE_MAPPING => consts::PHASE_MAPPING,
+        consts::PHASE_EXITING => consts::PHASE_EXITING,
+        _ => consts::PHASE_IDLE,
+    }
+}
+
+fn phase_style(phase: &str) -> ratatui::style::Style {
+    match phase {
+        consts::PHASE_MAPPING | consts::PHASE_TEST => theme::style_present(),
+        consts::PHASE_SEARCHING
+        | consts::PHASE_RELEASE
+        | consts::PHASE_PAUSED
+        | consts::PHASE_EXITING => theme::style_warn(),
+        _ => theme::style_muted(),
+    }
+}
+
+fn live_title_span(app: &App) -> Span<'static> {
+    let title = app
+        .running_games
+        .first()
+        .map(|game| game.name.clone())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| consts::LABEL_NO_SIM.to_string());
+    let flow = if app.telemetry_live {
+        consts::LABEL_TELEMETRY_LIVE
+    } else if app.simapi_exists() {
+        consts::SIMAPI_MAPPED
+    } else {
+        consts::SIMAPI_MISSING
+    };
+    let style = if app.telemetry_live {
+        theme::style_live()
+    } else {
+        theme::style_muted()
+    };
+    Span::styled(format!("{title} {flow}"), style)
+}
+
+fn health_label_style(score: HealthScore) -> ratatui::style::Style {
+    if score.all_met() {
+        return theme::style_present();
+    }
+    if score.met > 0 {
+        return theme::style_warn();
+    }
+    theme::style_missing()
 }
 
 fn bound_panel_title(base: &str, app: &App) -> String {
@@ -185,23 +285,10 @@ fn health_gauge(score: HealthScore, status_bar: bool) -> Gauge<'static> {
     gauge
 }
 
-fn health_check_line(app: &App, diag: &Diagnostics) -> Line<'static> {
-    let configured = app.current_profile().map(|p| p.devices.len()).unwrap_or(0);
-    Line::from(vec![
-        diagrams::led_span_compact(consts::BINARY_SIMD, app.status.simd_running),
-        diagrams::led_span_compact(consts::BINARY_CARGOPIT, app.pipeline_pit()),
-        diagrams::simapi_span_compact(diag.simapi_exists, diag.simapi_live),
-        diagrams::led_span_compact(
-            consts::LABEL_DEVICES,
-            devices_healthy(configured, diag.missing),
-        ),
-    ])
-}
-
 fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     let items = match app.screen {
-        Screen::Dashboard => consts::HELP_DASHBOARD,
-        Screen::Devices => consts::HELP_DEVICES,
+        Screen::Rig if app.rig_focus == RigFocus::Tune && app.rig_wide() => consts::HELP_RIG_TUNE,
+        Screen::Rig => consts::HELP_RIG,
         Screen::Settings => consts::HELP_SETTINGS,
         Screen::Telemetry => consts::HELP_TELEMETRY,
         Screen::Logs => consts::HELP_LOGS,
@@ -276,64 +363,6 @@ fn play_session_line(app: &App) -> Option<Line<'static>> {
     }
     Some(Line::from(Span::styled(
         parts.join(consts::PLAY_STATUS_SEP),
-        theme::style_muted(),
-    )))
-}
-
-fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App, diag: &Diagnostics) {
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(consts::LAYOUT_DASHBOARD_PIPELINE_HEIGHT),
-            Constraint::Min(1),
-        ])
-        .split(area);
-    let mut pipeline = diagrams::pipeline_lines(
-        app.status.simd_running,
-        &app.running_games,
-        diag.simapi_exists,
-        diag.simapi_live,
-        app.pipeline_pit(),
-        app.flow_frame,
-    );
-    pipeline.push(Line::from(""));
-    pipeline.push(Line::from(Span::styled(
-        format!(
-            "{} {}  {} {}",
-            consts::LABEL_CONNECTED,
-            diag.connected,
-            consts::LABEL_MISSING,
-            diag.missing
-        ),
-        theme::style_muted(),
-    )));
-    if let Some(session) = play_session_line(app) {
-        pipeline.push(session);
-    }
-    if let Some(rpm) = telemetry_rpm_line(app) {
-        pipeline.push(rpm);
-    }
-    frame.render_widget(
-        Paragraph::new(pipeline).block(theme::panel(consts::DIAGRAM_TITLE_PIPELINE)),
-        rows[0],
-    );
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(consts::LAYOUT_DASHBOARD_SPLIT_LEFT),
-            Constraint::Percentage(consts::LAYOUT_DASHBOARD_SPLIT_RIGHT),
-        ])
-        .split(rows[1]);
-    draw_dashboard_health(frame, cols[0], app, diag);
-    draw_dashboard_actions(frame, cols[1], app);
-}
-
-fn telemetry_rpm_line(app: &App) -> Option<Line<'static>> {
-    if !app.telemetry_live || app.telemetry.rpms == 0 {
-        return None;
-    }
-    Some(Line::from(Span::styled(
-        format!("{} {}", consts::LABEL_RPM, app.telemetry.rpms),
         theme::style_muted(),
     )))
 }
@@ -494,84 +523,6 @@ fn rpm_ratio(view: &simapi_shm::TelemetryView) -> f64 {
     clamp_unit(view.rpms as f64 / view.maxrpm as f64)
 }
 
-fn draw_dashboard_health(frame: &mut Frame, area: Rect, app: &App, diag: &Diagnostics) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(
-                consts::LAYOUT_BORDER_LINES
-                    + consts::LAYOUT_HEALTH_GAUGE_HEIGHT
-                    + consts::LAYOUT_HEALTH_CHECKS_HEIGHT,
-            ),
-            Constraint::Min(1),
-        ])
-        .split(area);
-    let block = theme::panel(consts::DIAGRAM_TITLE_HEALTH);
-    let inner = block.inner(chunks[0]);
-    frame.render_widget(block, chunks[0]);
-    let health_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(consts::LAYOUT_HEALTH_GAUGE_HEIGHT),
-            Constraint::Length(consts::LAYOUT_HEALTH_CHECKS_HEIGHT),
-        ])
-        .split(inner);
-    frame.render_widget(
-        health_gauge(current_health(app, diag), false),
-        health_rows[0],
-    );
-    frame.render_widget(Paragraph::new(health_check_line(app, diag)), health_rows[1]);
-    let mut lines = Vec::new();
-    if let Some(profile) = app.current_profile() {
-        for class in DeviceClass::all() {
-            lines.push(diagrams::class_presence_line(
-                profile,
-                class,
-                &app.discovery,
-            ));
-        }
-    } else {
-        lines.push(Line::from(consts::DIAGRAM_NO_PROFILE));
-    }
-    frame.render_widget(
-        Paragraph::new(lines).block(theme::panel(consts::DIAGRAM_TITLE_PRESENCE)),
-        chunks[1],
-    );
-}
-
-fn draw_dashboard_actions(frame: &mut Frame, area: Rect, app: &App) {
-    let items: Vec<ListItem> = consts::DASHBOARD_ACTIONS
-        .iter()
-        .zip(consts::ACTION_HINTS.iter())
-        .map(|(action, hint)| {
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    format!("{:<width$}", action, width = consts::ACTION_COLUMN_WIDTH),
-                    action_style(action),
-                ),
-                Span::styled(*hint, theme::style_muted()),
-            ]))
-        })
-        .collect();
-    render_selectable_list(
-        frame,
-        area,
-        consts::DIAGRAM_TITLE_ACTIONS,
-        items,
-        app.dashboard_index,
-    );
-}
-
-fn action_style(action: &str) -> Style {
-    match action {
-        consts::ACTION_START => theme::style_ok(),
-        consts::ACTION_TEST => theme::style_title(),
-        consts::ACTION_RESTART => theme::style_title(),
-        consts::ACTION_STOP => theme::style_error(),
-        _ => Style::default(),
-    }
-}
-
 fn profile_pin_span(app: &App) -> Span<'static> {
     Span::styled(
         format!(
@@ -592,74 +543,227 @@ fn profile_scoped_title(base: &str, app: &App) -> Line<'static> {
     ])
 }
 
-fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
-    let profile = app.current_profile();
-    let mut items = Vec::new();
-    if let Some(profile) = profile {
-        if profile.devices.is_empty() {
-            items.push(ListItem::new(consts::DIAGRAM_EMPTY_DEVICES));
-        }
-        for device in profile.devices.iter() {
-            items.push(device_row(app, device));
-        }
-    } else {
-        items.push(ListItem::new(consts::TITLE_NO_PROFILES));
+fn draw_rig(frame: &mut Frame, area: Rect, app: &App) {
+    if !app.rig_wide() {
+        draw_rig_list(frame, area, app);
+        return;
     }
-    draw_list_with_help(
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Min(consts::LAYOUT_RIG_LIST_MIN),
+            Constraint::Length(consts::LAYOUT_RIG_SIDE_WIDTH),
+        ])
+        .split(area);
+    draw_rig_list(frame, cols[0], app);
+    draw_rig_side(frame, cols[1], app);
+}
+
+fn draw_rig_list(frame: &mut Frame, area: Rect, app: &App) {
+    let items = rig_items(app);
+    if app.rig_focus == RigFocus::Tune {
+        let list = List::new(items).block(theme::panel(consts::TITLE_RIG_SHARED));
+        frame.render_widget(list, area);
+        return;
+    }
+    render_selectable_list(
         frame,
         area,
-        consts::TITLE_DEVICES,
+        consts::TITLE_RIG_SHARED,
         items,
         app.device_index,
-        consts::TITLE_PROFILE_SHARED,
-        consts::NOTE_PROFILES_CROSS_GAME,
     );
 }
 
-fn device_row(app: &App, device: &DeviceEntry) -> ListItem<'static> {
-    let presence = app.discovery.presence(
-        device.class(),
-        device.get_str(consts::KEY_DEVID).unwrap_or(""),
-        device.get_str(consts::KEY_DEVPATH).unwrap_or(""),
-    );
-    let glyph = if presence == consts::PRESENCE_CONNECTED {
-        consts::LED_ON
-    } else {
-        consts::LED_OFF
+fn rig_items(app: &App) -> Vec<ListItem<'static>> {
+    let Some(profile) = app.current_profile() else {
+        return vec![ListItem::new(consts::TITLE_NO_PROFILES)];
     };
-    let enabled = if device.enabled() {
-        consts::LABEL_ENABLED_ON
-    } else {
-        consts::LABEL_ENABLED_OFF
-    };
-    let extra = device
-        .get_str(consts::KEY_SUBTYPE)
-        .or_else(|| device.get_str(consts::KEY_EFFECT))
-        .unwrap_or("");
-    let kind = schema::normalize_type_name(device.class(), device.type_name());
-    let detail = if extra.is_empty() {
-        kind.to_string()
-    } else {
-        format!("{kind} - {extra}")
-    };
-    let mut line = Line::from(vec![
-        Span::raw(format!("{enabled} ")),
-        Span::styled(format!("{glyph} "), diagrams::presence_style(presence)),
+    if profile.devices.is_empty() {
+        return vec![ListItem::new(consts::DIAGRAM_EMPTY_DEVICES)];
+    }
+    profile
+        .devices
+        .iter()
+        .map(|device| rig_device_item(app, device))
+        .collect()
+}
+
+fn rig_device_item(app: &App, device: &DeviceEntry) -> ListItem<'static> {
+    let presence = device_presence(app, device);
+    let mut spans = vec![
+        Span::raw(enabled_mark(device)),
         Span::styled(
-            device.class().as_str().to_string(),
-            diagrams::class_style(device.class()),
-        ),
-        Span::raw(format!("  {detail}  ")),
-        Span::styled(device.identity(), theme::style_muted()),
-        Span::styled(
-            format!("  [{presence}]"),
+            format!("{} ", presence_glyph(presence)),
             diagrams::presence_style(presence),
         ),
-    ]);
+        Span::styled(
+            format!(
+                "{:<width$}",
+                device_label(device),
+                width = consts::RIG_NAME_WIDTH
+            ),
+            diagrams::class_style(device.class()),
+        ),
+    ];
+    spans.extend(rig_row_detail(device, presence));
+    let mut line = Line::from(spans);
     if !device.enabled() {
         line = line.style(theme::style_dim());
     }
     ListItem::new(line)
+}
+
+fn rig_row_detail(device: &DeviceEntry, presence: &str) -> Vec<Span<'static>> {
+    if presence != consts::PRESENCE_CONNECTED {
+        return vec![
+            Span::styled(
+                format!("{}{presence}", consts::TAB_PAD),
+                diagrams::presence_style(presence),
+            ),
+            Span::styled(
+                format!("{}{}", consts::RIG_HEADER_GAP, device.identity()),
+                theme::style_muted(),
+            ),
+        ];
+    }
+    let diagram = diagrams::device_diagram_lines(device);
+    let Some(first) = diagram.first() else {
+        return vec![Span::styled(device.identity(), theme::style_muted())];
+    };
+    let mut spans = vec![Span::raw(consts::TAB_PAD)];
+    spans.extend(first.spans.iter().cloned());
+    spans
+}
+
+fn device_presence(app: &App, device: &DeviceEntry) -> &'static str {
+    app.discovery.presence(
+        device.class(),
+        device.get_str(consts::KEY_DEVID).unwrap_or(""),
+        device.get_str(consts::KEY_DEVPATH).unwrap_or(""),
+    )
+}
+
+fn presence_glyph(presence: &str) -> &'static str {
+    if presence == consts::PRESENCE_CONNECTED {
+        return consts::LAMP_ON;
+    }
+    consts::LAMP_OFF
+}
+
+fn enabled_mark(device: &DeviceEntry) -> String {
+    let mark = if device.enabled() {
+        consts::LABEL_ENABLED_ON
+    } else {
+        consts::LABEL_ENABLED_OFF
+    };
+    format!("{mark} ")
+}
+
+fn device_label(device: &DeviceEntry) -> String {
+    device
+        .get_str(consts::KEY_EFFECT)
+        .or_else(|| device.get_str(consts::KEY_SUBTYPE))
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            schema::normalize_type_name(device.class(), device.type_name()).to_string()
+        })
+}
+
+fn draw_rig_side(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(device) = app.current_device() else {
+        frame.render_widget(
+            Paragraph::new(consts::DIAGRAM_NO_DEVICE).block(theme::panel(consts::TITLE_RIG)),
+            area,
+        );
+        return;
+    };
+    let title = format!(
+        "{}{}{}",
+        consts::TITLE_TUNE,
+        consts::SETTINGS_BOUND_SEP,
+        device_label(device)
+    );
+    let block = theme::panel(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let rows = rig_side_rows(inner);
+    frame.render_widget(Paragraph::new(rig_read_lines(app)), rows[0]);
+    draw_rig_tune_fields(frame, rows[1], app);
+    if let Some(diagram) = rows.get(2) {
+        frame.render_widget(
+            Paragraph::new(diagrams::device_diagram_lines(&app.form.device)),
+            *diagram,
+        );
+    }
+}
+
+fn rig_side_rows(area: Rect) -> Vec<Rect> {
+    let diagram =
+        if area.height > consts::LAYOUT_RIG_READS_HEIGHT + consts::LAYOUT_RIG_DIAGRAM_HEIGHT {
+            consts::LAYOUT_RIG_DIAGRAM_HEIGHT
+        } else {
+            0
+        };
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(consts::LAYOUT_RIG_READS_HEIGHT.min(area.height)),
+            Constraint::Min(1),
+            Constraint::Length(diagram),
+        ])
+        .split(area);
+    if diagram == 0 {
+        return vec![chunks[0], chunks[1]];
+    }
+    vec![chunks[0], chunks[1], chunks[2]]
+}
+
+fn rig_read_lines(app: &App) -> Vec<Line<'static>> {
+    let view = &app.telemetry;
+    if view.valid == 0 {
+        return vec![kv_line(
+            consts::LABEL_READS,
+            consts::TELEMETRY_DASH_VALUE.to_string(),
+        )];
+    }
+    vec![
+        gauge_line(consts::LABEL_RPM, rpm_ratio(view), view.rpms.to_string()),
+        kv_line(consts::LABEL_GEAR, view.gear.to_string()),
+        kv_line(consts::LABEL_VELOCITY, view.velocity.to_string()),
+        kv_line(consts::LABEL_ABS, format!("{:.2}", view.abs)),
+    ]
+}
+
+fn draw_rig_tune_fields(frame: &mut Frame, area: Rect, app: &App) {
+    let fields = tune_fields(&app.form);
+    if fields.is_empty() {
+        frame.render_widget(
+            Paragraph::new(device_label(&app.form.device)).style(theme::style_muted()),
+            area,
+        );
+        return;
+    }
+    let mut rows = Vec::new();
+    for (index, field) in fields.iter().enumerate() {
+        let value = form_field_value(app, *field, index, true);
+        rows.push(field_table_row(
+            *field,
+            &value,
+            &app.form.device,
+            app.form.output_slot,
+            *field == FieldId::Pan && index == app.tune_index,
+        ));
+    }
+    let table = Table::new(rows, form_column_constraints())
+        .column_spacing(consts::FORM_COL_SPACING)
+        .row_highlight_style(theme::style_selected())
+        .highlight_symbol(consts::LIST_HIGHLIGHT_SYMBOL);
+    let mut state = TableState::default();
+    if app.rig_focus == RigFocus::Tune {
+        state.select(Some(app.tune_index.min(fields.len() - 1)));
+    }
+    frame.render_stateful_widget(table, area, &mut state);
 }
 
 fn split_list_help(area: Rect) -> Option<(Rect, Rect)> {
@@ -1099,10 +1203,9 @@ fn draw_confirm(frame: &mut Frame, area: Rect, kind: &ConfirmKind) {
     );
 }
 
-fn draw_confirm_background(frame: &mut Frame, area: Rect, app: &App, diag: &Diagnostics) {
+fn draw_confirm_background(frame: &mut Frame, area: Rect, app: &App, _diag: &Diagnostics) {
     match &app.previous {
-        Screen::Dashboard => draw_dashboard(frame, area, app, diag),
-        Screen::Devices => draw_devices(frame, area, app),
+        Screen::Rig => draw_rig(frame, area, app),
         Screen::Settings => draw_settings(frame, area, app),
         Screen::Telemetry => draw_telemetry(frame, area, app),
         Screen::Logs => draw_logs(frame, area, app),
@@ -1112,7 +1215,7 @@ fn draw_confirm_background(frame: &mut Frame, area: Rect, app: &App, diag: &Diag
         Screen::TemplatePicker => draw_templates(frame, area, app),
         Screen::SettingsSub(sub) => draw_settings_sub(frame, area, app, *sub),
         Screen::SeatSweep => draw_seat_sweep(frame, area, app),
-        Screen::Confirm(_) => draw_devices(frame, area, app),
+        Screen::Confirm(_) => draw_rig(frame, area, app),
     }
 }
 
@@ -1613,7 +1716,7 @@ mod tests {
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    fn render_dump(app: &App) -> String {
+    fn render_dump(app: &mut App) -> String {
         render_dump_size(
             app,
             consts::MIN_TERMINAL_WIDTH + 20,
@@ -1621,11 +1724,21 @@ mod tests {
         )
     }
 
-    fn render_dump_size(app: &App, width: u16, height: u16) -> String {
+    fn render_dump_size(app: &mut App, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, app)).unwrap();
         terminal.backend().to_string()
+    }
+
+    fn slider_column(app: &mut App, fields: &[FieldId], field: FieldId) -> usize {
+        let index = fields
+            .iter()
+            .position(|item| *item == field)
+            .expect("slider field");
+        app.form.field_index = index;
+        let dump = render_dump_size(app, 100, 28);
+        widget_column(&dump, field.label())
     }
 
     fn widget_column(dump: &str, label: &str) -> usize {
@@ -1701,6 +1814,26 @@ mod tests {
         }
     }
 
+    const WIDE_RIG_WIDTH: u16 = 100;
+    const WIDE_RIG_HEIGHT: u16 = 28;
+
+    fn seed_sound_device(app: &mut App) {
+        if app.config.profiles.is_empty() {
+            app.config
+                .profiles
+                .push(crate::config::SimProfile::default());
+        }
+        let mut device = DeviceEntry::new();
+        schema::apply_defaults(&mut device, schema::DeviceClass::Sound, consts::TYPE_HAPTIC);
+        device.set_str(consts::KEY_DEVID, SOUND_SEED_DEVID);
+        if let Some(profile) = app.current_profile_mut() {
+            profile.devices = vec![device];
+        }
+        app.device_index = 0;
+    }
+
+    const SOUND_SEED_DEVID: &str = "alsa_output.demo";
+
     fn header_contains(dump: &str, column: &str) -> bool {
         dump.lines().any(|line| {
             if !line.contains(column) {
@@ -1735,14 +1868,51 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_shows_tabs_and_status() {
+    fn rig_shows_header_and_status() {
         with_app(|app| {
             let dump = render_dump(app);
-            assert!(dump.contains(consts::TAB_TITLES[consts::TAB_DASHBOARD]));
+            assert!(dump.contains(consts::VIEW_RIG), "{dump}");
             assert!(dump.contains(consts::BINARY_SIMD));
-            assert!(dump.contains(consts::DIAGRAM_TITLE_PIPELINE));
-            assert!(dump.contains(consts::TAB_ACTIVE_LEFT));
+            let phase_visible = dump.contains(consts::PHASE_IDLE)
+                || dump.contains(consts::PHASE_SEARCHING)
+                || dump.contains(consts::PHASE_MAPPING)
+                || dump.contains(consts::PHASE_TEST);
+            assert!(phase_visible, "{dump}");
             assert!(dump.contains(consts::LABEL_PROFILE), "{dump}");
+            assert!(dump.contains(consts::TITLE_RIG_SHARED), "{dump}");
+        });
+    }
+
+    #[test]
+    fn wide_rig_tune_keeps_l_as_nudge() {
+        with_app(|app| {
+            seed_sound_device(app);
+            let _ = render_dump_size(app, WIDE_RIG_WIDTH, WIDE_RIG_HEIGHT);
+            let key =
+                |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+            app.handle_key(key(consts::KEY_ENTER)).unwrap();
+            assert_eq!(app.rig_focus, RigFocus::Tune);
+            let before = app.form.device.get_i64(consts::KEY_FPS);
+            app.handle_key(key(consts::KEY_LOGS)).unwrap();
+            assert!(matches!(app.screen, Screen::Rig));
+            assert_ne!(app.form.device.get_i64(consts::KEY_FPS), before);
+        });
+    }
+
+    #[test]
+    fn narrow_resize_opens_tune_instead_of_quitting() {
+        with_app(|app| {
+            seed_sound_device(app);
+            let _ = render_dump_size(app, WIDE_RIG_WIDTH, WIDE_RIG_HEIGHT);
+            let key =
+                |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+            app.handle_key(key(consts::KEY_ENTER)).unwrap();
+            assert_eq!(app.rig_focus, RigFocus::Tune);
+            app.prepare_frame(consts::MIN_TERMINAL_WIDTH, consts::MIN_TERMINAL_HEIGHT);
+            assert!(matches!(app.screen, Screen::DeviceTune));
+            app.handle_key(key(consts::KEY_ESC)).unwrap();
+            assert!(matches!(app.screen, Screen::Rig));
+            assert!(!app.should_quit);
         });
     }
 
@@ -1759,7 +1929,7 @@ mod tests {
                 paused: true,
                 ..Default::default()
             });
-            let dump = render_dump(app);
+            let dump = render_dump_size(app, 120, 28);
             assert!(dump.contains(&format!("{session_label}mapping")), "{dump}");
             assert!(
                 dump.contains(&format!("2 {}", consts::LABEL_PLAY_DEVICES)),
@@ -1776,25 +1946,21 @@ mod tests {
     #[test]
     fn devices_and_settings_render() {
         with_app(|app| {
-            app.tab = consts::TAB_DEVICES;
-            app.screen = Screen::Devices;
+            app.screen = Screen::Rig;
             let dump = render_dump(app);
             assert!(
                 dump.contains(consts::TITLE_PROFILE) || dump.contains(consts::TITLE_NO_PROFILES)
             );
-            assert!(dump.contains(consts::TITLE_DEVICES), "{dump}");
-            app.tab = consts::TAB_SETTINGS;
+            assert!(dump.contains(consts::TITLE_RIG_SHARED), "{dump}");
             app.screen = Screen::Settings;
             let dump = render_dump(app);
             assert!(dump.contains(consts::TITLE_SETTINGS));
             assert!(dump.contains("Play/test flags for the sim"));
-            app.tab = consts::TAB_TELEMETRY;
             app.screen = Screen::Telemetry;
             let dump = render_dump(app);
             assert!(dump.contains(consts::TITLE_TELEMETRY_SESSION), "{dump}");
             assert!(dump.contains(consts::TITLE_TELEMETRY_CONTROLS), "{dump}");
             assert!(dump.contains(consts::LABEL_RPM), "{dump}");
-            app.tab = consts::TAB_DEVICES;
             app.screen = Screen::DeviceForm;
             let dump = render_dump(app);
             assert!(dump.contains("Transport:"));
@@ -1804,8 +1970,11 @@ mod tests {
     }
 
     #[test]
-    fn action_hints_match_actions() {
-        assert_eq!(consts::ACTION_HINTS.len(), consts::DASHBOARD_ACTIONS.len());
+    fn rig_help_lists_start_and_setup() {
+        let keys: Vec<_> = consts::HELP_RIG.iter().map(|item| item.keys).collect();
+        assert!(keys.contains(&consts::HOTKEY_PLAY_SESSION));
+        assert!(keys.contains(&consts::HOTKEY_SETUP));
+        assert!(keys.contains(&consts::HOTKEY_QUIT));
     }
 
     #[test]
@@ -1855,7 +2024,6 @@ mod tests {
                 "\u{1b}[31m<error>\u{1b}[0m Error opening serial port".into(),
             );
             app.logs.push("test".into(), "Green Flag!".into());
-            app.tab = consts::TAB_LOGS;
             app.screen = Screen::Logs;
             let dump = render_dump(app);
             assert!(dump.contains(consts::SLOG_TAG_INFO), "{dump}");
@@ -1920,7 +2088,6 @@ mod tests {
     #[test]
     fn simd_renders_game_table() {
         with_app(|app| {
-            app.tab = consts::TAB_SETTINGS;
             app.screen = Screen::SettingsSub(SettingsSub::Simd);
             app.simd = simd_config::stub_from_bundled();
             assert!(!app.simd.sims.is_empty());
@@ -1951,7 +2118,6 @@ mod tests {
     #[test]
     fn simd_table_keeps_selected_column_visible() {
         with_app(|app| {
-            app.tab = consts::TAB_SETTINGS;
             app.screen = Screen::SettingsSub(SettingsSub::Simd);
             app.simd = simd_config::stub_from_bundled();
             let columns = simd_config::table_columns(&app.simd);
@@ -1972,7 +2138,6 @@ mod tests {
     #[test]
     fn simd_table_row_keys_do_not_wrap() {
         with_app(|app| {
-            app.tab = consts::TAB_SETTINGS;
             app.screen = Screen::SettingsSub(SettingsSub::Simd);
             app.simd = simd_config::stub_from_bundled();
             pad_simd_until(app, consts::SIMD_PAGE_ROWS.saturating_mul(3));
@@ -2018,7 +2183,6 @@ mod tests {
     #[test]
     fn lua_lists_bundled_names_not_source_paths() {
         with_app(|app| {
-            app.tab = consts::TAB_SETTINGS;
             app.screen = Screen::SettingsSub(SettingsSub::Lua);
             let dump = render_dump(app);
             assert!(dump.contains(consts::TITLE_LUA), "{dump}");
@@ -2033,7 +2197,6 @@ mod tests {
     #[test]
     fn diagnostics_does_not_reuse_raw_hint() {
         with_app(|app| {
-            app.tab = consts::TAB_SETTINGS;
             app.screen = Screen::SettingsSub(SettingsSub::Diagnostics);
             let dump = render_dump(app);
             assert!(dump.contains(consts::TITLE_DIAGNOSTICS), "{dump}");
@@ -2067,19 +2230,19 @@ mod tests {
 
         let key =
             |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
-        app.handle_key(key(consts::KEY_ENTER)).unwrap();
+        app.handle_key(key(consts::KEY_PLAY)).unwrap();
         assert_eq!(app.message, consts::MSG_PLAY_ALREADY_RUNNING);
 
         let mut dumps = Vec::new();
-        let save = |name: &str, app: &App, dumps: &mut Vec<(String, String)>| {
+        let save = |name: &str, app: &mut App, dumps: &mut Vec<(String, String)>| {
             let dump = render_dump_size(app, 100, 28);
             std::fs::write(out.join(format!("{name}.txt")), &dump).unwrap();
             dumps.push((name.to_string(), dump));
         };
 
-        save("dashboard", &app, &mut dumps);
-        app.handle_key(key(consts::KEY_TAB3)).unwrap();
-        save("settings", &app, &mut dumps);
+        save("rig", &mut app, &mut dumps);
+        app.handle_key(key(consts::KEY_SETUP)).unwrap();
+        save("settings", &mut app, &mut dumps);
 
         let subs = [
             ("flags", "Play / test flags"),
@@ -2094,7 +2257,7 @@ mod tests {
         for (index, (name, title)) in subs.iter().enumerate() {
             app.settings_index = index;
             app.handle_key(key(consts::KEY_ENTER)).unwrap();
-            save(name, &app, &mut dumps);
+            save(name, &mut app, &mut dumps);
             let dump = &dumps.last().unwrap().1;
             assert!(dump.contains(title), "{name} missing {title}:\n{dump}");
             app.handle_key(key(consts::KEY_ESC)).unwrap();
@@ -2129,18 +2292,15 @@ mod tests {
     #[test]
     fn devices_notice_that_profiles_are_shared() {
         with_app(|app| {
-            app.tab = consts::TAB_DEVICES;
-            app.screen = Screen::Devices;
+            app.screen = Screen::Rig;
             let dump = render_dump(app);
-            assert!(dump.contains(consts::TITLE_PROFILE_SHARED), "{dump}");
-            assert!(dump.contains("Profiles are shared"), "{dump}");
+            assert!(dump.contains(consts::TITLE_RIG_SHARED), "{dump}");
         });
     }
 
     #[test]
     fn settings_title_names_the_bound_game() {
         with_app(|app| {
-            app.tab = consts::TAB_SETTINGS;
             app.screen = Screen::Settings;
             app.running_games.clear();
             app.tui_state.settings_game_id = consts::SETTINGS_GAME_IDLE;
@@ -2161,8 +2321,7 @@ mod tests {
                 .profiles
                 .push(crate::config::SimProfile::default());
             app.profile_index = 0;
-            app.tab = consts::TAB_DASHBOARD;
-            app.screen = Screen::Dashboard;
+            app.screen = Screen::Rig;
             let key =
                 |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
             app.handle_key(key(consts::KEY_NEXT_PROFILE)).unwrap();
@@ -2170,7 +2329,7 @@ mod tests {
             app.handle_key(key(consts::KEY_PREV_PROFILE)).unwrap();
             assert_eq!(app.profile_index, 0);
             app.handle_key(key(consts::KEY_RIGHT)).unwrap();
-            assert_eq!(app.profile_index, 1);
+            assert_eq!(app.profile_index, 0);
             app.handle_key(key(consts::KEY_LEFT)).unwrap();
             assert_eq!(app.profile_index, 0);
         });
@@ -2186,8 +2345,7 @@ mod tests {
             if let Some(profile) = app.current_profile_mut() {
                 profile.devices = vec![first, second];
             }
-            app.tab = consts::TAB_DEVICES;
-            app.screen = Screen::Devices;
+            app.screen = Screen::Rig;
             app.device_index = 0;
             let key = |code, modifiers| crossterm::event::KeyEvent::new(code, modifiers);
             app.handle_key(key(consts::KEY_DOWN, crossterm::event::KeyModifiers::SHIFT))
@@ -2212,19 +2370,18 @@ mod tests {
             if let Some(profile) = app.current_profile_mut() {
                 profile.devices = vec![device];
             }
-            app.tab = consts::TAB_DEVICES;
-            app.screen = Screen::Devices;
+            app.screen = Screen::Rig;
             app.device_index = 0;
             let key =
                 |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
             app.handle_key(key(consts::KEY_DELETE)).unwrap();
             assert!(matches!(app.screen, Screen::Confirm(_)));
             app.handle_key(key(consts::KEY_ESC)).unwrap();
-            assert!(matches!(app.screen, Screen::Devices));
+            assert!(matches!(app.screen, Screen::Rig));
             assert_eq!(app.current_profile().unwrap().devices.len(), 1);
             app.handle_key(key(consts::KEY_DELETE)).unwrap();
             app.handle_key(key(consts::KEY_SPACE)).unwrap();
-            assert!(matches!(app.screen, Screen::Devices));
+            assert!(matches!(app.screen, Screen::Rig));
             assert!(app.current_profile().unwrap().devices.is_empty());
         });
     }
@@ -2236,7 +2393,6 @@ mod tests {
                 .profiles
                 .push(crate::config::SimProfile::default());
             app.profile_index = 0;
-            app.tab = consts::TAB_DEVICES;
             app.screen = Screen::DeviceForm;
             let key =
                 |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
@@ -2252,7 +2408,6 @@ mod tests {
             if let Some(profile) = app.current_profile_mut() {
                 profile.name = "Garage".into();
             }
-            app.tab = consts::TAB_DEVICES;
             app.screen = Screen::DeviceForm;
             let dump = render_dump(app);
             assert!(dump.contains(consts::TITLE_DEVICE_EDITOR), "{dump}");
@@ -2264,14 +2419,13 @@ mod tests {
     fn device_editor_aligns_slider_widgets() {
         with_app(|app| {
             app.form = crate::form::DeviceForm::blank();
-            app.tab = consts::TAB_DEVICES;
             app.screen = Screen::DeviceForm;
-            let dump = render_dump_size(app, 100, 28);
-            let volume = widget_column(&dump, FieldId::Volume.label());
-            let amplitude = widget_column(&dump, FieldId::Amplitude.label());
-            let frequency = widget_column(&dump, FieldId::Frequency.label());
-            assert_eq!(volume, amplitude, "{dump}");
-            assert_eq!(volume, frequency, "{dump}");
+            let fields = app.form.fields();
+            let volume = slider_column(app, &fields, FieldId::Volume);
+            let amplitude = slider_column(app, &fields, FieldId::Amplitude);
+            let frequency = slider_column(app, &fields, FieldId::Frequency);
+            assert_eq!(volume, amplitude);
+            assert_eq!(volume, frequency);
         });
     }
 
@@ -2283,7 +2437,6 @@ mod tests {
                 SessionKind::Test.as_str().into(),
                 "test step: focused effect".into(),
             );
-            app.tab = consts::TAB_DEVICES;
             app.screen = Screen::DeviceTune;
             let dump = render_dump_size(app, 120, 28);
             let hint_lead = consts::TUNING_OFFLINE_HINT
@@ -2335,7 +2488,6 @@ mod tests {
                 .iter()
                 .position(|field| *field == FieldId::Devid)
                 .expect("sound devices have a device id");
-            app.tab = consts::TAB_DEVICES;
             app.screen = Screen::DeviceForm;
             let dump = render_dump_size(app, 120, 34);
             assert!(dump.contains(tag), "{dump}");

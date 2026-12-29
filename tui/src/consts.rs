@@ -140,14 +140,10 @@ pub const NUDGE_INT_LARGE: i64 = 5;
 pub const NUDGE_FLOAT_SMALL: f64 = 0.05;
 pub const NUDGE_FLOAT_LARGE: f64 = 0.2;
 
-pub const TAB_DASHBOARD: usize = 0;
-pub const TAB_DEVICES: usize = 1;
-pub const TAB_SETTINGS: usize = 2;
-pub const TAB_TELEMETRY: usize = 3;
-pub const TAB_LOGS: usize = 4;
-pub const TAB_COUNT: usize = 5;
-pub const TAB_TITLES: [&str; TAB_COUNT] = ["Dashboard", "Devices", "Settings", "Telemetry", "Logs"];
-pub const TAB_KEYS: [&str; TAB_COUNT] = ["1", "2", "3", "4", "5"];
+pub const VIEW_RIG: &str = "Rig";
+pub const VIEW_SETUP: &str = "Setup";
+pub const VIEW_TELEMETRY: &str = "Telemetry";
+pub const VIEW_LOGS: &str = "Logs";
 
 pub const KEY_QUIT: KeyCode = KeyCode::Char('q');
 pub const KEY_QUIT_UPPER: KeyCode = KeyCode::Char('Q');
@@ -176,16 +172,17 @@ pub const KEY_TEST: KeyCode = KeyCode::Char('t');
 pub const KEY_TEMPLATE: KeyCode = KeyCode::Char('T');
 pub const KEY_APPLY: KeyCode = KeyCode::Char('A');
 pub const KEY_CALIBRATE: KeyCode = KeyCode::Char('c');
+pub const KEY_SETUP: KeyCode = KeyCode::Char('o');
+pub const KEY_LOGS: KeyCode = KeyCode::Char('l');
+pub const KEY_TELEMETRY: KeyCode = KeyCode::Char('v');
+pub const KEY_PLAY: KeyCode = KeyCode::Char('p');
+pub const KEY_RESTART: KeyCode = KeyCode::Char('R');
+pub const KEY_STOP: KeyCode = KeyCode::Char('x');
 pub const KEY_PLUS: KeyCode = KeyCode::Char('+');
 pub const KEY_MINUS: KeyCode = KeyCode::Char('-');
 pub const KEY_EQUALS: KeyCode = KeyCode::Char('=');
 pub const KEY_PREV_PROFILE: KeyCode = KeyCode::Char(',');
 pub const KEY_NEXT_PROFILE: KeyCode = KeyCode::Char('.');
-pub const KEY_START: KeyCode = KeyCode::Char('1');
-pub const KEY_TAB2: KeyCode = KeyCode::Char('2');
-pub const KEY_TAB3: KeyCode = KeyCode::Char('3');
-pub const KEY_TAB4: KeyCode = KeyCode::Char('4');
-pub const KEY_TAB5: KeyCode = KeyCode::Char('5');
 pub const KEY_PAGE_UP: KeyCode = KeyCode::PageUp;
 pub const KEY_PAGE_DOWN: KeyCode = KeyCode::PageDown;
 pub const KEY_HOME: KeyCode = KeyCode::Home;
@@ -493,7 +490,9 @@ pub const PROFILE_PIN_PAD: &str = " ";
 pub const PROFILE_PIN_NAME_MAX: usize = 16;
 pub const TITLE_TEMPLATES: &str = "Templates (insert)";
 pub const TITLE_CONFIRM: &str = "Confirm";
-pub const TITLE_SETTINGS: &str = "Settings";
+pub const TITLE_SETTINGS: &str = "Setup";
+pub const TITLE_RIG: &str = "Rig";
+pub const TITLE_RIG_SHARED: &str = "Rig · shared";
 pub const SETTINGS_BOUND_SEP: &str = " — ";
 pub const SETTINGS_BOUND_IDLE: &str = "idle";
 pub const NOTE_PROFILES_CROSS_GAME: &str =
@@ -605,8 +604,10 @@ pub const ANSI_CSI: char = '[';
 pub const STATUS_SEP: &str = " │ ";
 pub const PIPELINE_ARROW: &str = " ──► ";
 pub const TELEMETRY_FLOW_FRAMES: [&str; 4] = ["►─── ", "─►── ", "──►─ ", "───► "];
-pub const TELEMETRY_PULSE_ON: &str = "◉";
-pub const TELEMETRY_PULSE_OFF: &str = "●";
+pub const LAMP_ON: &str = "◉";
+pub const LAMP_OFF: &str = "◎";
+pub const TELEMETRY_PULSE_ON: &str = LAMP_ON;
+pub const TELEMETRY_PULSE_OFF: &str = LAMP_OFF;
 pub const LED_ON: &str = "●";
 pub const LED_OFF: &str = "○";
 pub const GAUGE_FILL: char = '█';
@@ -661,7 +662,11 @@ pub const fn help_note(desc: &'static str) -> HelpBinding {
     }
 }
 
-pub const HOTKEY_TAB_PAGES: &str = "Tab/1-5";
+pub const HOTKEY_SETUP: &str = "o";
+pub const HOTKEY_LOGS: &str = "l";
+pub const HOTKEY_TELEMETRY: &str = "v";
+pub const HOTKEY_PLAY_SESSION: &str = "p/R/x";
+pub const HOTKEY_PROFILE_CYCLE: &str = ",.";
 pub const HOTKEY_MOVE: &str = "↑↓";
 pub const HOTKEY_ENTER: &str = "Enter";
 pub const HOTKEY_ACTIVATE: &str = "Enter/space";
@@ -686,7 +691,12 @@ pub const HOTKEY_CANCEL: &str = "Esc";
 pub const HOTKEY_COLUMNS: &str = "←→/wheel";
 pub const HOTKEY_SAVE_ENTER: &str = "Enter/s";
 
-pub const HELP_DESC_PAGES: &str = "pages";
+pub const HELP_DESC_SETUP: &str = "setup";
+pub const HELP_DESC_LOGS: &str = "logs";
+pub const HELP_DESC_VIEW_TELEMETRY: &str = "telemetry";
+pub const HELP_DESC_PLAY_SESSION: &str = "play";
+pub const HELP_DESC_TEST_SHORT: &str = "test";
+pub const HELP_DESC_APPLY_SHORT: &str = "apply";
 pub const HELP_DESC_SELECT: &str = "select";
 pub const HELP_DESC_RUN: &str = "run";
 pub const HELP_DESC_QUIT: &str = "quit";
@@ -730,37 +740,37 @@ pub const HELP_DESC_RAW: &str = "Read-only view of the last on-disk file.";
 pub const HELP_DESC_ADD_PROFILE: &str = "add empty profile";
 pub const HELP_DESC_DUP_PROFILE: &str = "duplicate current";
 
-pub const HELP_DASHBOARD: &[HelpBinding] = &[
-    help_key(HOTKEY_TAB_PAGES, HELP_DESC_PAGES),
-    help_key(HOTKEY_MOVE, HELP_DESC_SELECT),
-    help_key(HOTKEY_ACTIVATE, HELP_DESC_RUN),
-    help_key(HOTKEY_TEST, HELP_DESC_TEST_DEVICE),
-    help_key(HOTKEY_PROFILE, HELP_DESC_PROFILE),
+pub const HELP_RIG: &[HelpBinding] = &[
+    help_key(HOTKEY_MOVE, HELP_DESC_LIST),
+    help_key(HOTKEY_ENTER, HELP_DESC_TUNE),
+    help_key(HOTKEY_PLAY_SESSION, HELP_DESC_PLAY_SESSION),
+    help_key(HOTKEY_TEST, HELP_DESC_TEST_SHORT),
+    help_key(HOTKEY_APPLY, HELP_DESC_APPLY_SHORT),
+    help_key(HOTKEY_SETUP, HELP_DESC_SETUP),
+    help_key(HOTKEY_LOGS, HELP_DESC_LOGS),
+    help_key(HOTKEY_TELEMETRY, HELP_DESC_VIEW_TELEMETRY),
+    help_key(HOTKEY_PROFILE_CYCLE, HELP_DESC_PROFILE),
     help_key(HOTKEY_QUIT, HELP_DESC_QUIT),
+];
+pub const HELP_RIG_TUNE: &[HelpBinding] = &[
+    help_key(HOTKEY_MOVE, HELP_DESC_FIELD),
+    help_key(HOTKEY_CYCLE, HELP_DESC_NUDGE),
+    help_key(HOTKEY_SAVE, HELP_DESC_SAVE),
+    help_key(HOTKEY_APPLY, HELP_DESC_APPLY),
+    help_key(HOTKEY_TEST, HELP_DESC_TEST_DEVICE),
+    help_key(HOTKEY_CALIBRATE, HELP_DESC_CALIBRATE),
+    help_key(HOTKEY_ESC, HELP_DESC_BACK),
 ];
 pub const HELP_TELEMETRY: &[HelpBinding] = &[
-    help_key(HOTKEY_TAB_PAGES, HELP_DESC_PAGES),
     help_note(HELP_DESC_TELEMETRY),
-    help_key(HOTKEY_PROFILE, HELP_DESC_PROFILE),
+    help_key(HOTKEY_PROFILE_CYCLE, HELP_DESC_PROFILE),
+    help_key(HOTKEY_ESC, HELP_DESC_BACK),
     help_key(HOTKEY_QUIT, HELP_DESC_QUIT),
-];
-pub const HELP_DEVICES: &[HelpBinding] = &[
-    help_key(HOTKEY_MOVE, HELP_DESC_LIST),
-    help_key(HOTKEY_ADD, HELP_DESC_ADD),
-    help_key(HOTKEY_EDIT, HELP_DESC_EDIT),
-    help_key(HOTKEY_DUP, HELP_DESC_DUP),
-    help_key(HOTKEY_DELETE, HELP_DESC_DEL),
-    help_key(HOTKEY_SPACE, HELP_DESC_ENABLE),
-    help_key(HOTKEY_REORDER, HELP_DESC_MOVE),
-    help_key(HOTKEY_TEMPLATE, HELP_DESC_TEMPLATE),
-    help_key(HOTKEY_TEST, HELP_DESC_TEST_DEVICE),
-    help_key(HOTKEY_ENTER, HELP_DESC_TUNE),
-    help_key(HOTKEY_PROFILE, HELP_DESC_PROFILE),
 ];
 pub const HELP_SETTINGS: &[HelpBinding] = &[
     help_keys(HOTKEY_MOVE),
     help_key(HOTKEY_ACTIVATE, HELP_DESC_OPEN),
-    help_key(HOTKEY_PROFILE, HELP_DESC_PROFILE),
+    help_key(HOTKEY_PROFILE_CYCLE, HELP_DESC_PROFILE),
     help_key(HOTKEY_ESC, HELP_DESC_BACK),
     help_key(HOTKEY_QUIT, HELP_DESC_QUIT),
 ];
@@ -768,7 +778,8 @@ pub const HELP_LOGS: &[HelpBinding] = &[
     help_key(HOTKEY_MOVE, HELP_DESC_SCROLL),
     help_key(HOTKEY_SPACE, HELP_DESC_FILTER),
     help_key(HOTKEY_TEST, HELP_DESC_TEST_DEVICE),
-    help_key(HOTKEY_PROFILE, HELP_DESC_PROFILE),
+    help_key(HOTKEY_PROFILE_CYCLE, HELP_DESC_PROFILE),
+    help_key(HOTKEY_ESC, HELP_DESC_BACK),
     help_key(HOTKEY_QUIT, HELP_DESC_QUIT),
 ];
 pub const HELP_FORM: &[HelpBinding] = &[
@@ -868,7 +879,8 @@ pub const SIMD_EMPTY: &str = "No simd.config — press a to create from the sima
 pub const FLAG_LOG_DEFAULT: &str = "(default)";
 pub const FIELD_UNSET: &str = "(unset)";
 
-pub const LAYOUT_TAB_HEIGHT: u16 = 2;
+pub const LAYOUT_HEADER_HEIGHT: u16 = 2;
+pub const LAYOUT_TAB_HEIGHT: u16 = LAYOUT_HEADER_HEIGHT;
 pub const LAYOUT_STATUS_HEIGHT: u16 = 1;
 pub const LAYOUT_HINT_HEIGHT: u16 = 1;
 pub const LAYOUT_HELP_HEIGHT: u16 = 1;
@@ -1061,4 +1073,19 @@ pub const SYSTEMCTL_USER: &str = "--user";
 pub const SYSTEMCTL_RESTART: &str = "restart";
 pub const PIPEWIRE_UNIT: &str = "pipewire";
 
-pub const DASHBOARD_ACTIONS: &[&str] = &[ACTION_START, ACTION_TEST, ACTION_RESTART, ACTION_STOP];
+pub const PHASE_IDLE: &str = "idle";
+pub const PHASE_SEARCHING: &str = "searching";
+pub const PHASE_MAPPING: &str = "mapping";
+pub const PHASE_RELEASE: &str = "release";
+pub const PHASE_PAUSED: &str = "paused";
+pub const PHASE_TEST: &str = "test";
+pub const PHASE_EXITING: &str = "exiting";
+pub const LAYOUT_RIG_LIST_MIN: u16 = LAYOUT_FORM_DIAGRAM_WIDTH;
+pub const LAYOUT_RIG_SIDE_WIDTH: u16 = LAYOUT_FORM_LIST_MIN;
+pub const LAYOUT_RIG_SPLIT_MIN: u16 = LAYOUT_RIG_LIST_MIN + LAYOUT_RIG_SIDE_WIDTH;
+pub const LAYOUT_RIG_READS_HEIGHT: u16 = 6;
+pub const LAYOUT_RIG_DIAGRAM_HEIGHT: u16 = 5;
+pub const RIG_NAME_WIDTH: usize = 12;
+pub const RIG_HEADER_GAP: &str = "  ";
+pub const LABEL_READS: &str = "reads";
+pub const RIG_FOCUS_MARK: &str = "▸ ";

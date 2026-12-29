@@ -64,7 +64,7 @@ systemctl --user restart pipewire
 
 The sink is named `cargopit_tactile`. The fit cuts towards the median level of the 32–120 Hz band and does not boost. It adds the 10 Hz high-pass, the 120 Hz low-pass, and the sample clamp from the diagram above. `--help` lists the target, resonance, cut, filter, and channel options. PipeWire 1.0 or newer is required.
 
-`cargopit-tui` runs the same path: **Settings → Bass shaker calibration**, or **c** on a Sound device in Tune. After a successful sweep it asks to apply the automatic tactile filter. Yes writes `~/.config/pipewire/pipewire.conf.d/cargopit-tactile.conf`, points matching Sound devices at `cargopit_tactile`, restarts PipeWire, and reloads play. No keeps the CSV. The measurement still belongs to that seat.
+`cargopit-tui` runs the same path: **Setup → Bass shaker calibration**, or **c** on a Sound device in Tune. After a successful sweep it asks to apply the automatic tactile filter. Yes writes `~/.config/pipewire/pipewire.conf.d/cargopit-tactile.conf`, points matching Sound devices at `cargopit_tactile`, restarts PipeWire, and reloads play. No keeps the CSV. The measurement still belongs to that seat.
 
 ## How to install
 
@@ -117,7 +117,7 @@ If you already have a legacy `simracing` container from an older install, the he
 Startup is the whole session. Cargopit starts simd, then you start the game.
 
 1. Open a terminal and run `cargopit-tui`.
-2. On the Dashboard, run **Start**. That launches `cargopit play`. The same launch is `start-cargopit` if you are not using the TUI.
+2. On the Rig board, press **p**. That launches `cargopit play`. The same launch is `start-cargopit` if you are not using the TUI.
 3. Cargopit starts simd when the simd binary is installed and nothing is already serving `SIMAPI.DAT`. If simd is not installed, install it and start again. That is the one startup step that needs you.
 4. Launch the game from Steam as usual.
 5. Leave the TUI open. The health gauge is **ready** when simd, cargopit, live SIMAPI, and every configured device are up.
@@ -130,7 +130,7 @@ SIMD_BRIDGE_EXE=/home/YOU/.local/share/cargopit/simshmbridge/assets/acbridge.exe
 
 Exact EXE names: [simd usage](https://spacefreak18.github.io/simapi/simd_usage). Game toggles (AMS2 shared memory, and the rest) are in [HOW-TO-USE.md](HOW-TO-USE.md#steam--game-config).
 
-Stop the session from the Dashboard, or with:
+Stop the session from the Rig board with **x**, or with:
 
 ```bash
 echo stop | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/cargopit.sock
@@ -146,17 +146,11 @@ Logs: `~/.cache/cargopit/*.log`.
 
 The frames below are the current UI with a sample profile and a sample SIMAPI session (Assetto Corsa on track, devices present, simd and cargopit running).
 
-### Dashboard
+### Rig
 
-The signal path is simd, the running sim, SIMAPI, then cargopit. The health gauge is **ready** only when all four are up: simd, cargopit, live SIMAPI, and every configured device present.
+The Rig board is the home screen. The header shows the profile, play phase, live title, and health. Health is **ready** only when simd, cargopit, live SIMAPI, and every configured device are up. Each row is one device in the shared profile. A missing device is named on its row. On a wide terminal, Enter focuses the selected device beside the list; on a narrow terminal, Enter opens Tune.
 
-![Dashboard: signal path, health gauge, and start, test, restart, stop](docs/tui/dashboard.png)
-
-### Devices
-
-One profile is the hardware map for every game. Add, edit, duplicate, disable, reorder, or insert a template. Per-device **t** runs `cargopit test` for that row.
-
-![Devices: shared profile with USB, sound, and serial rows](docs/tui/devices.png)
+![Rig board: shared profile and the selected device](docs/tui/dashboard.png)
 
 ### Tune
 
@@ -166,29 +160,30 @@ Sound rows show the speaker mask and the effect sliders (volume, frequency, thre
 
 ### Telemetry
 
-The Telemetry tab samples `SIMAPI.DAT`: session, rpm, gear, speed, and pedals.
+**v** opens Telemetry, which samples `SIMAPI.DAT`: session, rpm, gear, speed, and pedals. Esc returns to the Rig.
 
 ![Live telemetry for a sample lap](docs/tui/telemetry.png)
 
-### Settings
+### Setup
 
-Settings follow the sim that is playing. The device profile does not. Flags, `simd.config`, Lua, tachometer XML, tyre diameters, diagnostics, and a read-only view of `cargopit.config` live here.
+**o** opens Setup. Setup follows the sim that is playing. The device profile does not. Flags, `simd.config`, Lua, tachometer XML, tyre diameters, diagnostics, and a read-only view of `cargopit.config` live here. **l** opens Logs. Esc returns to the Rig.
 
 ![Settings bound to the running sim](docs/tui/settings.png)
 
 
 | Keys               | Action                                                         |
 | ------------------ | -------------------------------------------------------------- |
-| `1`–`5` or Tab     | Dashboard, Devices, Settings, Telemetry, Logs                  |
-| Enter / Space      | Run the selected action, open tune, or toggle a row            |
-| `t`                | Start or stop a hardware test                                  |
+| `o` `l` `v`        | Setup, Logs, Telemetry; Esc returns to the Rig                 |
+| `p` `R` `x`        | Start, restart, or stop play                                   |
+| Enter / Space      | Focus tune, or toggle the selected device                      |
+| `t`                | Start or stop a hardware test for the selected device          |
 | `a` `e` `y` `d`    | Add, edit, duplicate, delete a device                          |
 | `T`                | Insert a device template                                       |
 | Shift+↑↓           | Reorder devices in the profile                                 |
 | `s`                | Save (profile name editor, device forms, Tune)                 |
 | `A`                | Apply Tune changes to a running play session (or restart play) |
-| `c`                | Bass-shaker seat sweep / phyphox check (Tune or Settings)      |
-| `,` `.` or ←→      | Previous or next profile; `D` deletes the current profile      |
+| `c`                | Bass-shaker seat sweep / phyphox check (Tune or Setup)         |
+| `,` `.`            | Previous or next profile; `D` deletes the current profile      |
 | `q` / Esc          | Quit; Esc also backs out of nested editors                     |
 
 
