@@ -28,8 +28,7 @@ use crate::tyres::{self, TyreCar, TyreStore};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
-    Dashboard,
-    Devices,
+    Rig,
     Settings,
     Telemetry,
     Logs,
@@ -53,6 +52,12 @@ pub enum ConfirmKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RigFocus {
+    List,
+    Tune,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSub {
     Flags,
     Simd,
@@ -66,7 +71,9 @@ pub enum SettingsSub {
 pub struct App {
     pub screen: Screen,
     pub previous: Screen,
-    pub tab: usize,
+    pub rig_focus: RigFocus,
+    pub view_width: u16,
+    pub view_height: u16,
     pub config: CargopitConfig,
     pub config_path: PathBuf,
     pub raw_on_disk: String,
@@ -80,7 +87,6 @@ pub struct App {
     pub form: DeviceForm,
     pub device_index: usize,
     pub profile_index: usize,
-    pub dashboard_index: usize,
     pub settings_index: usize,
     pub template_index: usize,
     pub simd: SimdConfig,
@@ -139,9 +145,11 @@ impl App {
             }
         });
         let mut app = Self {
-            screen: Screen::Dashboard,
-            previous: Screen::Dashboard,
-            tab: consts::TAB_DASHBOARD,
+            screen: Screen::Rig,
+            previous: Screen::Rig,
+            rig_focus: RigFocus::List,
+            view_width: consts::MIN_TERMINAL_WIDTH,
+            view_height: consts::MIN_TERMINAL_HEIGHT,
             config,
             config_path,
             raw_on_disk,
@@ -155,7 +163,6 @@ impl App {
             form: DeviceForm::blank(),
             device_index: 0,
             profile_index,
-            dashboard_index: 0,
             settings_index: 0,
             template_index: 0,
             simd,
@@ -559,12 +566,14 @@ impl App {
             self.handle_seat_sweep_edit(key.code);
             return Ok(());
         }
-        if is_global_tab(key.code) && is_main_tab(&self.screen) {
-            self.switch_tab_key(key.code);
+        self.settle_rig_layout();
+        if is_view_key(key.code) && is_main_view(&self.screen) && !self.rig_tune_keeps_key(key.code)
+        {
+            self.open_view(key.code);
             return Ok(());
         }
-        if is_profile_cycle_key(key.code) && is_main_tab(&self.screen) {
-            let delta = if matches!(key.code, consts::KEY_PREV_PROFILE | consts::KEY_LEFT) {
+        if is_profile_cycle_key(key.code) && self.profile_cycle_allowed() {
+            let delta = if key.code == consts::KEY_PREV_PROFILE {
                 -1
             } else {
                 1
@@ -573,8 +582,7 @@ impl App {
             return Ok(());
         }
         match self.screen {
-            Screen::Dashboard => self.handle_dashboard(key.code),
-            Screen::Devices => self.handle_devices(key),
+            Screen::Rig => self.handle_rig(key)?,
             Screen::Settings => self.handle_settings(key.code),
             Screen::Telemetry => self.handle_telemetry(key.code),
             Screen::Logs => self.handle_logs(key.code),
@@ -605,65 +613,208 @@ impl App {
         self.simd_index = step_saturating(self.simd_index, self.simd.sims.len(), delta);
     }
 
-    fn switch_tab_key(&mut self, code: KeyCode) {
-        let tab = match code {
-            consts::KEY_TAB => (self.tab + 1) % consts::TAB_COUNT,
-            consts::KEY_BACK_TAB => (self.tab + consts::TAB_COUNT - 1) % consts::TAB_COUNT,
-            consts::KEY_START => consts::TAB_DASHBOARD,
-            consts::KEY_TAB2 => consts::TAB_DEVICES,
-            consts::KEY_TAB3 => consts::TAB_SETTINGS,
-            consts::KEY_TAB4 => consts::TAB_TELEMETRY,
-            consts::KEY_TAB5 => consts::TAB_LOGS,
-            _ => return,
-        };
-        self.set_tab(tab);
+    pub fn prepare_frame(&mut self, width: u16, height: u16) {
+        self.view_width = width;
+        self.view_height = height;
+        self.settle_rig_layout();
+        self.sync_rig_form();
     }
 
-    fn set_tab(&mut self, tab: usize) {
-        self.tab = tab;
-        self.screen = match tab {
-            consts::TAB_DEVICES => Screen::Devices,
-            consts::TAB_SETTINGS => Screen::Settings,
-            consts::TAB_TELEMETRY => Screen::Telemetry,
-            consts::TAB_LOGS => Screen::Logs,
-            _ => Screen::Dashboard,
-        };
+    pub fn rig_wide(&self) -> bool {
+        self.view_width >= consts::LAYOUT_RIG_SPLIT_MIN
     }
 
-    fn handle_dashboard(&mut self, code: KeyCode) {
-        match code {
-            consts::KEY_QUIT | consts::KEY_QUIT_UPPER | consts::KEY_ESC => self.should_quit = true,
-            consts::KEY_UP | consts::KEY_K => {
-                self.dashboard_index =
-                    wrap_index(self.dashboard_index, consts::DASHBOARD_ACTIONS.len(), -1);
-            }
-            consts::KEY_DOWN | consts::KEY_J => {
-                self.dashboard_index =
-                    wrap_index(self.dashboard_index, consts::DASHBOARD_ACTIONS.len(), 1);
-            }
-            consts::KEY_ENTER | consts::KEY_SPACE => {
-                self.run_dashboard_action(self.dashboard_index)
-            }
-            consts::KEY_TEST => self.toggle_test(),
-            _ => {}
+    fn profile_cycle_allowed(&self) -> bool {
+        if !is_main_view(&self.screen) {
+            return false;
         }
+        !(matches!(self.screen, Screen::Rig) && self.rig_focus == RigFocus::Tune)
+    }
+
+    fn open_view(&mut self, code: KeyCode) {
+        if matches!(self.screen, Screen::Rig)
+            && self.rig_focus == RigFocus::Tune
+            && self.form.is_dirty()
+        {
+            self.open_confirm(ConfirmKind::DiscardUnsaved);
+            return;
+        }
+        self.rig_focus = RigFocus::List;
+        self.screen = match code {
+            consts::KEY_SETUP => Screen::Settings,
+            consts::KEY_TELEMETRY => Screen::Telemetry,
+            consts::KEY_LOGS => Screen::Logs,
+            _ => Screen::Rig,
+        };
+    }
+
+    fn return_to_rig(&mut self) {
+        self.rig_focus = RigFocus::List;
+        self.screen = Screen::Rig;
     }
 
     fn handle_telemetry(&mut self, code: KeyCode) {
         match code {
-            consts::KEY_QUIT | consts::KEY_QUIT_UPPER | consts::KEY_ESC => self.should_quit = true,
+            consts::KEY_QUIT | consts::KEY_QUIT_UPPER => self.should_quit = true,
+            consts::KEY_ESC => self.return_to_rig(),
             _ => {}
         }
     }
 
-    fn run_dashboard_action(&mut self, index: usize) {
-        match consts::DASHBOARD_ACTIONS.get(index).copied() {
-            Some(consts::ACTION_START) => self.start_play(),
-            Some(consts::ACTION_TEST) => self.toggle_test(),
-            Some(consts::ACTION_RESTART) => self.restart_play(),
-            Some(consts::ACTION_STOP) => self.stop_all(),
+    fn handle_rig(&mut self, key: KeyEvent) -> Result<()> {
+        self.settle_rig_layout();
+        if matches!(self.screen, Screen::DeviceTune) {
+            return self.handle_tune(key);
+        }
+        if self.rig_focus == RigFocus::Tune && self.rig_wide() {
+            return self.handle_rig_tune(key);
+        }
+        self.handle_rig_list(key)
+    }
+
+    fn settle_rig_layout(&mut self) {
+        if !matches!(self.screen, Screen::Rig) {
+            return;
+        }
+        if self.rig_focus != RigFocus::Tune {
+            return;
+        }
+        if self.rig_wide() {
+            return;
+        }
+        self.rig_focus = RigFocus::List;
+        self.previous = Screen::Rig;
+        self.screen = Screen::DeviceTune;
+    }
+
+    fn rig_tune_keeps_key(&self, code: KeyCode) -> bool {
+        matches!(self.screen, Screen::Rig)
+            && self.rig_focus == RigFocus::Tune
+            && self.rig_wide()
+            && code == consts::KEY_LOGS
+    }
+
+    fn handle_rig_list(&mut self, key: KeyEvent) -> Result<()> {
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        match key.code {
+            consts::KEY_QUIT | consts::KEY_QUIT_UPPER | consts::KEY_ESC => self.should_quit = true,
+            consts::KEY_PLAY => self.start_play(),
+            consts::KEY_RESTART => self.restart_play(),
+            consts::KEY_STOP => self.stop_all(),
+            consts::KEY_UP | consts::KEY_K => self.move_rig_device(shift, -1),
+            consts::KEY_DOWN | consts::KEY_J => self.move_rig_device(shift, 1),
+            consts::KEY_G_UPPER => self.reorder_and_sync(1),
+            consts::KEY_K_UPPER => self.reorder_and_sync(-1),
+            consts::KEY_SPACE => self.toggle_enabled(),
+            consts::KEY_TEST => self.test_selected_device(),
+            consts::KEY_APPLY => self.apply_selected_device()?,
+            consts::KEY_ADD => self.open_new_form(),
+            consts::KEY_EDIT => self.open_edit_form(),
+            consts::KEY_DUPLICATE => self.duplicate_device(),
+            consts::KEY_DELETE => self.open_confirm(ConfirmKind::DeleteDevice),
+            consts::KEY_DELETE_UPPER => self.open_confirm(ConfirmKind::DeleteProfile),
+            consts::KEY_TEMPLATE => self.open_templates(),
+            consts::KEY_ENTER => self.focus_or_open_tune(),
+            consts::KEY_SAVE => self.open_profile_edit(),
             _ => {}
         }
+        Ok(())
+    }
+
+    fn handle_rig_tune(&mut self, key: KeyEvent) -> Result<()> {
+        if key.code == consts::KEY_ESC {
+            self.leave_rig_tune();
+            return Ok(());
+        }
+        if key.code == consts::KEY_SAVE {
+            self.commit_form(false);
+            return Ok(());
+        }
+        self.handle_tune(key)
+    }
+
+    fn move_rig_device(&mut self, shift: bool, delta: isize) {
+        if shift {
+            self.reorder_and_sync(delta);
+            return;
+        }
+        self.move_device(delta);
+        self.sync_rig_form();
+    }
+
+    fn reorder_and_sync(&mut self, delta: isize) {
+        self.reorder_device(delta);
+        self.sync_rig_form();
+    }
+
+    fn open_templates(&mut self) {
+        self.previous = Screen::Rig;
+        self.screen = Screen::TemplatePicker;
+    }
+
+    fn open_profile_edit(&mut self) {
+        self.previous = Screen::Rig;
+        self.profile_edit = self.current_profile().cloned().unwrap_or_default();
+        self.profile_original = self.profile_edit.clone();
+        self.profile_field = consts::PROFILE_FIELD_NAME;
+        self.screen = Screen::ProfileEdit;
+    }
+
+    fn focus_or_open_tune(&mut self) {
+        if self.current_device().is_none() {
+            return;
+        }
+        self.sync_rig_form();
+        if !self.rig_wide() {
+            self.open_tune();
+            return;
+        }
+        self.tune_index = 0;
+        self.rig_focus = RigFocus::Tune;
+    }
+
+    fn leave_rig_tune(&mut self) {
+        if self.form.is_dirty() {
+            self.open_confirm(ConfirmKind::DiscardUnsaved);
+            return;
+        }
+        self.rig_focus = RigFocus::List;
+        self.sync_rig_form();
+    }
+
+    fn test_selected_device(&mut self) {
+        if self.current_device().is_none() {
+            self.toggle_test();
+            return;
+        }
+        self.start_device_test(false);
+    }
+
+    fn apply_selected_device(&mut self) -> Result<()> {
+        if self.form.is_dirty() && !self.commit_form(false) {
+            return Ok(());
+        }
+        self.apply_saved_profile();
+        Ok(())
+    }
+
+    fn sync_rig_form(&mut self) {
+        if !matches!(self.screen, Screen::Rig) {
+            return;
+        }
+        if self.rig_focus == RigFocus::Tune && self.form.is_dirty() {
+            return;
+        }
+        let Some(device) = self.current_device().cloned() else {
+            self.form = DeviceForm::blank();
+            self.tune_index = 0;
+            return;
+        };
+        if !self.form.is_new && self.form.device == device {
+            return;
+        }
+        self.form = DeviceForm::new(device, false);
+        self.tune_index = 0;
     }
 
     fn start_play(&mut self) {
@@ -696,7 +847,7 @@ impl App {
             Ok(session) => {
                 self.attach_child(session);
                 self.message = consts::MSG_STARTED_PLAY.into();
-                self.set_tab(consts::TAB_LOGS);
+                self.return_to_rig();
             }
             Err(err) => self.message = err.to_string(),
         }
@@ -780,7 +931,7 @@ impl App {
                     consts::MSG_STARTED_TEST.into()
                 };
                 if switch_to_logs {
-                    self.set_tab(consts::TAB_LOGS);
+                    self.screen = Screen::Logs;
                 }
             }
             Err(err) => self.message = err.to_string(),
@@ -822,49 +973,6 @@ impl App {
         self.message = consts::MSG_STOPPED_TEST.into();
     }
 
-    fn handle_devices(&mut self, key: KeyEvent) {
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        match key.code {
-            consts::KEY_QUIT | consts::KEY_QUIT_UPPER => self.should_quit = true,
-            consts::KEY_UP | consts::KEY_K => {
-                if shift {
-                    self.reorder_device(-1);
-                } else {
-                    self.move_device(-1);
-                }
-            }
-            consts::KEY_DOWN | consts::KEY_J => {
-                if shift {
-                    self.reorder_device(1);
-                } else {
-                    self.move_device(1);
-                }
-            }
-            consts::KEY_G_UPPER => self.reorder_device(1),
-            consts::KEY_K_UPPER => self.reorder_device(-1),
-            consts::KEY_SPACE => self.toggle_enabled(),
-            consts::KEY_TEST => self.start_device_test(true),
-            consts::KEY_ADD => self.open_new_form(),
-            consts::KEY_EDIT => self.open_edit_form(),
-            consts::KEY_DUPLICATE => self.duplicate_device(),
-            consts::KEY_DELETE => self.open_confirm(ConfirmKind::DeleteDevice),
-            consts::KEY_DELETE_UPPER => self.open_confirm(ConfirmKind::DeleteProfile),
-            consts::KEY_TEMPLATE => {
-                self.previous = Screen::Devices;
-                self.screen = Screen::TemplatePicker;
-            }
-            consts::KEY_ENTER => self.open_tune(),
-            consts::KEY_SAVE => {
-                self.previous = Screen::Devices;
-                self.profile_edit = self.current_profile().cloned().unwrap_or_default();
-                self.profile_original = self.profile_edit.clone();
-                self.profile_field = consts::PROFILE_FIELD_NAME;
-                self.screen = Screen::ProfileEdit;
-            }
-            _ => {}
-        }
-    }
-
     fn cycle_profile(&mut self, delta: isize) {
         if self.config.profiles.is_empty() {
             return;
@@ -872,8 +980,10 @@ impl App {
         let len = self.config.profiles.len() as isize;
         self.profile_index = (self.profile_index as isize + delta).rem_euclid(len) as usize;
         self.device_index = 0;
+        self.rig_focus = RigFocus::List;
         self.persist_profile_selection();
         self.refresh_presence();
+        self.sync_rig_form();
     }
 
     fn move_device(&mut self, delta: isize) {
@@ -911,11 +1021,12 @@ impl App {
         let enabled = !device.enabled();
         device.set_bool(consts::KEY_ENABLED, enabled);
         self.persist_config();
+        self.sync_rig_form();
     }
 
     fn open_new_form(&mut self) {
         self.form = DeviceForm::blank();
-        self.previous = Screen::Devices;
+        self.previous = Screen::Rig;
         self.screen = Screen::DeviceForm;
     }
 
@@ -925,7 +1036,7 @@ impl App {
             return;
         };
         self.form = DeviceForm::new(device, false);
-        self.previous = Screen::Devices;
+        self.previous = Screen::Rig;
         self.screen = Screen::DeviceForm;
     }
 
@@ -947,7 +1058,7 @@ impl App {
         };
         self.form = DeviceForm::new(device, false);
         self.tune_index = 0;
-        self.previous = Screen::Devices;
+        self.previous = Screen::Rig;
         self.screen = Screen::DeviceTune;
     }
 
@@ -963,6 +1074,7 @@ impl App {
         self.discovery = Discovery::live();
         let parent = match self.screen {
             Screen::DeviceTune => Screen::DeviceTune,
+            Screen::Rig => Screen::Rig,
             _ => Screen::Settings,
         };
         let selected = self.device_index;
@@ -1147,7 +1259,11 @@ impl App {
         if !leave {
             return true;
         }
-        self.screen = Screen::Devices;
+        if matches!(self.screen, Screen::Rig) {
+            self.sync_rig_form();
+        } else {
+            self.return_to_rig();
+        }
         if self.play_is_live() {
             self.open_confirm(ConfirmKind::RestartAfterSave);
         }
@@ -1228,7 +1344,7 @@ impl App {
                 self.profile_index = self.config.profiles.len() - 1;
                 self.persist_config();
                 self.persist_profile_selection();
-                self.screen = Screen::Devices;
+                self.return_to_rig();
             }
             consts::KEY_DUPLICATE => {
                 if let Some(profile) = self.current_profile().cloned() {
@@ -1237,7 +1353,7 @@ impl App {
                     self.persist_config();
                     self.persist_profile_selection();
                 }
-                self.screen = Screen::Devices;
+                self.return_to_rig();
             }
             consts::KEY_SAVE | consts::KEY_ENTER => {
                 if let Some(slot) = self.config.profiles.get_mut(self.profile_index) {
@@ -1247,7 +1363,7 @@ impl App {
                     slot.api = self.profile_edit.api.clone();
                 }
                 self.persist_config();
-                self.screen = Screen::Devices;
+                self.return_to_rig();
             }
             KeyCode::Char(ch) => {
                 if self.profile_field == consts::PROFILE_FIELD_NAME {
@@ -1265,7 +1381,7 @@ impl App {
     fn handle_templates(&mut self, code: KeyCode) {
         let count = templates::all().len();
         match code {
-            consts::KEY_ESC => self.screen = Screen::Devices,
+            consts::KEY_ESC => self.return_to_rig(),
             consts::KEY_UP | consts::KEY_K => {
                 self.template_index = wrap_index(self.template_index, count, -1);
             }
@@ -1287,8 +1403,12 @@ impl App {
                 self.screen = match kind {
                     ConfirmKind::DiscardUnsaved => editor_parent(&previous),
                     ConfirmKind::ApplyTactileFilter => Screen::SeatSweep,
-                    _ => Screen::Devices,
+                    _ => Screen::Rig,
                 };
+                if matches!(kind, ConfirmKind::DiscardUnsaved) {
+                    self.rig_focus = RigFocus::List;
+                    self.sync_rig_form();
+                }
             }
             consts::KEY_CONFIRM_NO | consts::KEY_ESC => {
                 if matches!(kind, ConfirmKind::ApplyTactileFilter) {
@@ -1340,6 +1460,10 @@ impl App {
                 if matches!(self.previous, Screen::SettingsSub(SettingsSub::Flags)) {
                     self.tui_state.play_flags = self.flags_original.clone();
                 }
+                if matches!(self.previous, Screen::Rig) {
+                    self.form.mark_saved();
+                    self.rig_focus = RigFocus::List;
+                }
             }
             ConfirmKind::ApplyTactileFilter => self.apply_tactile_filter(),
         }
@@ -1349,6 +1473,7 @@ impl App {
     fn handle_settings(&mut self, code: KeyCode) {
         match code {
             consts::KEY_QUIT | consts::KEY_QUIT_UPPER => self.should_quit = true,
+            consts::KEY_ESC => self.return_to_rig(),
             consts::KEY_UP | consts::KEY_K => {
                 self.settings_index =
                     wrap_index(self.settings_index, consts::SETTINGS_ITEMS.len(), -1);
@@ -1649,6 +1774,7 @@ impl App {
     fn handle_logs(&mut self, code: KeyCode) {
         match code {
             consts::KEY_QUIT | consts::KEY_QUIT_UPPER => self.should_quit = true,
+            consts::KEY_ESC => self.return_to_rig(),
             consts::KEY_UP | consts::KEY_K => self.logs.scroll = self.logs.scroll.saturating_add(1),
             consts::KEY_DOWN | consts::KEY_J => {
                 self.logs.scroll = self.logs.scroll.saturating_sub(1)
@@ -1680,6 +1806,7 @@ impl App {
 
     fn current_editor_dirty(&self) -> bool {
         match self.screen {
+            Screen::Rig if self.rig_focus == RigFocus::Tune => self.form.is_dirty(),
             Screen::DeviceForm | Screen::DeviceTune => self.form.is_dirty(),
             Screen::ProfileEdit => self.profile_edit.name != self.profile_original.name,
             Screen::SettingsSub(SettingsSub::Flags) => {
@@ -1744,10 +1871,7 @@ fn simd_wheel_pans_columns(mouse: MouseEvent) -> bool {
 }
 
 fn is_profile_cycle_key(code: KeyCode) -> bool {
-    matches!(
-        code,
-        consts::KEY_PREV_PROFILE | consts::KEY_NEXT_PROFILE | consts::KEY_LEFT | consts::KEY_RIGHT
-    )
+    matches!(code, consts::KEY_PREV_PROFILE | consts::KEY_NEXT_PROFILE)
 }
 
 fn truncate_profile_name(name: &str) -> String {
@@ -1758,29 +1882,23 @@ fn truncate_profile_name(name: &str) -> String {
     name.chars().take(max).collect()
 }
 
-fn is_global_tab(code: KeyCode) -> bool {
+fn is_view_key(code: KeyCode) -> bool {
     matches!(
         code,
-        consts::KEY_TAB
-            | consts::KEY_BACK_TAB
-            | consts::KEY_START
-            | consts::KEY_TAB2
-            | consts::KEY_TAB3
-            | consts::KEY_TAB4
-            | consts::KEY_TAB5
+        consts::KEY_SETUP | consts::KEY_LOGS | consts::KEY_TELEMETRY
     )
 }
 
-fn is_main_tab(screen: &Screen) -> bool {
+fn is_main_view(screen: &Screen) -> bool {
     matches!(
         screen,
-        Screen::Dashboard | Screen::Devices | Screen::Settings | Screen::Telemetry | Screen::Logs
+        Screen::Rig | Screen::Settings | Screen::Telemetry | Screen::Logs
     )
 }
 
 fn editor_parent(screen: &Screen) -> Screen {
     match screen {
-        Screen::DeviceForm | Screen::DeviceTune | Screen::ProfileEdit => Screen::Devices,
+        Screen::DeviceForm | Screen::DeviceTune | Screen::ProfileEdit => Screen::Rig,
         Screen::SettingsSub(_) => Screen::Settings,
         other => other.clone(),
     }

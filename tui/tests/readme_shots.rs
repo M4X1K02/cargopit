@@ -82,47 +82,47 @@ fn readme_session_renders() {
     app.message.clear();
 
     let shots = ShotSink::from_env();
-    shot(&shots, &app, "dashboard");
-    let dash = render_text(&app);
+    shot(&shots, &mut app, "rig");
+    let dash = render_text(&mut app);
     assert!(dash.contains("Assetto Corsa"), "{dash}");
     assert!(dash.contains(consts::HEALTH_LABEL_READY), "{dash}");
     assert!(dash.contains(&DEMO_RPM.to_string()), "{dash}");
 
-    press(&mut app, consts::KEY_TAB4);
-    shot(&shots, &app, "telemetry");
-    let telem = render_text(&app);
+    press(&mut app, consts::KEY_TELEMETRY);
+    shot(&shots, &mut app, "telemetry");
+    let telem = render_text(&mut app);
     assert!(telem.contains(DEMO_CAR), "{telem}");
     assert!(telem.contains(DEMO_TRACK), "{telem}");
 
-    press(&mut app, consts::KEY_TAB2);
-    shot(&shots, &app, "devices");
-    assert!(render_text(&app).contains(consts::PRESENCE_CONNECTED));
+    press(&mut app, consts::KEY_ESC);
+    shot(&shots, &mut app, "devices");
+    assert!(render_text(&mut app).contains(consts::LAMP_ON));
 
     press(&mut app, consts::KEY_EDIT);
-    shot(&shots, &app, "device-editor");
+    shot(&shots, &mut app, "device-editor");
     leave(&mut app);
 
     press(&mut app, consts::KEY_DOWN);
     press(&mut app, consts::KEY_ENTER);
-    shot(&shots, &app, "device-tune");
+    shot(&shots, &mut app, "device-tune");
     leave(&mut app);
 
     press(&mut app, consts::KEY_TEMPLATE);
-    shot(&shots, &app, "templates");
+    shot(&shots, &mut app, "templates");
     press(&mut app, consts::KEY_ESC);
 
-    press(&mut app, consts::KEY_TAB3);
-    shot(&shots, &app, "settings");
-    assert!(render_text(&app).contains("Assetto Corsa"));
+    press(&mut app, consts::KEY_SETUP);
+    shot(&shots, &mut app, "settings");
+    assert!(render_text(&mut app).contains("Assetto Corsa"));
 
     press(&mut app, consts::KEY_DOWN);
     press(&mut app, consts::KEY_ENTER);
-    shot(&shots, &app, "settings-simd");
+    shot(&shots, &mut app, "settings-simd");
     press(&mut app, consts::KEY_ESC);
 
-    press(&mut app, consts::KEY_TAB5);
-    shot(&shots, &app, "logs");
-    assert!(render_text(&app).contains(consts::SLOG_TAG_INFO));
+    press(&mut app, consts::KEY_LOGS);
+    shot(&shots, &mut app, "logs");
+    assert!(render_text(&mut app).contains(consts::SLOG_TAG_INFO));
 }
 
 struct DemoEnv {
@@ -438,7 +438,7 @@ impl ShotSink {
         Self { dir }
     }
 
-    fn save(&self, name: &str, app: &App) {
+    fn save(&self, name: &str, app: &mut App) {
         let Some(dir) = &self.dir else {
             return;
         };
@@ -451,11 +451,11 @@ impl ShotSink {
     }
 }
 
-fn shot(shots: &ShotSink, app: &App, name: &str) {
+fn shot(shots: &ShotSink, app: &mut App, name: &str) {
     shots.save(name, app);
 }
 
-fn render_text(app: &App) -> String {
+fn render_text(app: &mut App) -> String {
     let backend = TestBackend::new(SHOT_WIDTH, SHOT_HEIGHT);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
@@ -470,7 +470,7 @@ fn render_text(app: &App) -> String {
     out
 }
 
-fn capture_json(app: &App, name: &str) -> Value {
+fn capture_json(app: &mut App, name: &str) -> Value {
     let backend = TestBackend::new(SHOT_WIDTH, SHOT_HEIGHT);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();

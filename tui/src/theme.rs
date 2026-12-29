@@ -1,5 +1,4 @@
-//! Pit-brass palette: zinc neutrals and a single brass accent.
-//! Color literals stay in this module.
+//! Iron, aged brass, and parchment. Color literals stay in this module.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -7,17 +6,22 @@ use ratatui::widgets::{Block, BorderType, Borders};
 
 use crate::consts::{self, HelpBinding};
 
-pub const COLOR_ACCENT: Color = Color::Rgb(201, 152, 74);
-pub const COLOR_TEXT: Color = Color::Rgb(214, 208, 196);
-pub const COLOR_MUTED: Color = Color::Rgb(132, 126, 116);
+pub const COLOR_ACCENT: Color = Color::Rgb(212, 162, 76);
+pub const COLOR_TEXT: Color = Color::Rgb(228, 210, 176);
+pub const COLOR_MUTED: Color = Color::Rgb(141, 123, 100);
+pub const COLOR_PRESENT: Color = Color::Rgb(138, 165, 110);
+pub const COLOR_WAIT: Color = Color::Rgb(208, 137, 58);
+pub const COLOR_MISSING: Color = Color::Rgb(196, 106, 72);
 pub const COLOR_OK: Color = COLOR_ACCENT;
 pub const COLOR_ERR: Color = COLOR_TEXT;
-pub const COLOR_WARN: Color = COLOR_MUTED;
-pub const COLOR_LOG: Color = Color::Rgb(110, 178, 190);
-pub const COLOR_SELECTED_FG: Color = Color::Rgb(28, 26, 24);
+pub const COLOR_WARN: Color = COLOR_WAIT;
+pub const COLOR_LOG: Color = Color::Rgb(110, 148, 138);
+pub const COLOR_LIVE: Color = Color::Rgb(90, 163, 146);
+pub const COLOR_SELECTED_FG: Color = Color::Rgb(18, 14, 10);
 pub const COLOR_SELECTED_BG: Color = COLOR_ACCENT;
-pub const COLOR_BAR_BG: Color = Color::Rgb(38, 36, 34);
-pub const COLOR_GAUGE_BG: Color = Color::Rgb(52, 50, 48);
+pub const COLOR_BG: Color = Color::Rgb(18, 14, 10);
+pub const COLOR_BAR_BG: Color = Color::Rgb(36, 28, 22);
+pub const COLOR_GAUGE_BG: Color = Color::Rgb(58, 46, 36);
 
 pub fn style_title() -> Style {
     Style::default()
@@ -73,6 +77,22 @@ pub fn style_warn() -> Style {
     Style::default().fg(COLOR_WARN).add_modifier(Modifier::BOLD)
 }
 
+pub fn style_present() -> Style {
+    Style::default()
+        .fg(COLOR_PRESENT)
+        .add_modifier(Modifier::BOLD)
+}
+
+pub fn style_missing() -> Style {
+    Style::default()
+        .fg(COLOR_MISSING)
+        .add_modifier(Modifier::BOLD)
+}
+
+pub fn style_live() -> Style {
+    Style::default().fg(COLOR_LIVE).add_modifier(Modifier::BOLD)
+}
+
 pub fn style_log() -> Style {
     Style::default()
         .fg(COLOR_LOG)
@@ -93,12 +113,12 @@ pub fn style_gauge() -> Style {
 
 pub fn style_health_gauge(all_met: bool, any_met: bool) -> Style {
     if all_met {
-        return style_gauge();
+        return Style::default().fg(COLOR_PRESENT).bg(COLOR_GAUGE_BG);
     }
     if any_met {
-        return Style::default().fg(COLOR_WARN).bg(COLOR_GAUGE_BG);
+        return Style::default().fg(COLOR_WAIT).bg(COLOR_GAUGE_BG);
     }
-    Style::default().fg(COLOR_ERR).bg(COLOR_GAUGE_BG)
+    Style::default().fg(COLOR_MISSING).bg(COLOR_GAUGE_BG)
 }
 
 pub fn style_dim() -> Style {
@@ -136,7 +156,7 @@ pub fn style_profile_pin() -> Style {
 pub fn panel(title: impl Into<String>) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Double)
         .border_style(style_border())
         .title(title.into())
         .title_style(style_title())
@@ -145,7 +165,7 @@ pub fn panel(title: impl Into<String>) -> Block<'static> {
 pub fn panel_line(title: Line<'static>) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Double)
         .border_style(style_border())
         .title(title)
 }
@@ -153,6 +173,7 @@ pub fn panel_line(title: Line<'static>) -> Block<'static> {
 pub fn tab_bar() -> Block<'static> {
     Block::default()
         .borders(Borders::BOTTOM)
+        .border_type(BorderType::Double)
         .border_style(style_border())
 }
 
@@ -240,7 +261,7 @@ mod tests {
 
     #[test]
     fn help_spans_color_keys_apart_from_descriptions() {
-        let spans = help_spans(consts::HELP_DASHBOARD);
+        let spans = help_spans(consts::HELP_RIG);
         let key = spans
             .iter()
             .find(|span| span.content.as_ref() == consts::HOTKEY_QUIT)

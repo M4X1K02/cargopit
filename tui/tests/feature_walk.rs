@@ -97,67 +97,49 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
-        "dashboard",
+        &mut app,
+        "rig",
         &[
-            consts::TAB_TITLES[consts::TAB_DASHBOARD],
-            consts::DIAGRAM_TITLE_PIPELINE,
-            consts::ACTION_START,
+            consts::VIEW_RIG,
+            consts::TITLE_RIG_SHARED,
             consts::LABEL_PROFILE,
         ],
     );
-    let dash = render_text(&app, SHOT_WIDTH, SHOT_HEIGHT);
+    let dash = render_text(&mut app, SHOT_WIDTH, SHOT_HEIGHT);
     let game_visible = dash.contains(consts::LABEL_NO_SIM)
         || dash.contains(consts::LABEL_TELEMETRY_LIVE)
         || dash.contains(consts::LABEL_TELEMETRY_RUNNING)
         || dash.contains(consts::LABEL_TELEMETRY_IDLE)
-        || dash.contains(consts::LABEL_TELEMETRY_MENU);
-    assert!(game_visible, "dashboard missing game node\n{dash}");
+        || dash.contains(consts::LABEL_TELEMETRY_MENU)
+        || dash.contains(consts::SIMAPI_MAPPED)
+        || dash.contains(consts::LABEL_RPM);
+    assert!(game_visible, "rig missing game node\n{dash}");
 
-    press(&mut app, consts::KEY_DOWN);
-    press(&mut app, consts::KEY_DOWN);
-    press(&mut app, consts::KEY_DOWN);
-    shot(
-        &mut step,
-        &shots,
-        &app,
-        "dashboard-stop-selected",
-        &[consts::ACTION_STOP],
-    );
-
-    press(&mut app, consts::KEY_START);
-    app.dashboard_index = 0;
-    press(&mut app, consts::KEY_ENTER);
+    press(&mut app, consts::KEY_PLAY);
     let start_ok =
         app.message == consts::MSG_PLAY_ALREADY_RUNNING || app.message == consts::MSG_STARTED_PLAY;
     assert!(start_ok, "start play message: {}", app.message);
-    shot(&mut step, &shots, &app, "dashboard-start", &[]);
+    shot(&mut step, &shots, &mut app, "rig-start", &[]);
 
-    press(&mut app, consts::KEY_START);
-    app.dashboard_index = 1;
-    press(&mut app, consts::KEY_ENTER);
+    press(&mut app, consts::KEY_TEST);
     app.tick();
-    press(&mut app, consts::KEY_START);
     shot(
         &mut step,
         &shots,
-        &app,
-        "dashboard-during-test",
-        &[
-            consts::TAB_TITLES[consts::TAB_DASHBOARD],
-            consts::DIAGRAM_TITLE_PIPELINE,
-        ],
+        &mut app,
+        "rig-during-test",
+        &[consts::VIEW_RIG, consts::TITLE_RIG_SHARED],
     );
-    let during_test = render_text(&app, SHOT_WIDTH, SHOT_HEIGHT);
+    let during_test = render_text(&mut app, SHOT_WIDTH, SHOT_HEIGHT);
     assert!(
-        app.telemetry_live || dump_has_march(&during_test),
-        "test session should march the signal path\n{during_test}"
+        app.telemetry_live || app.test_running() || during_test.contains(consts::PHASE_TEST),
+        "test session should stay visible on the rig\n{during_test}"
     );
-    press(&mut app, consts::KEY_TAB4);
+    press(&mut app, consts::KEY_TELEMETRY);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "telemetry",
         &[
             consts::TITLE_TELEMETRY_SESSION,
@@ -166,47 +148,48 @@ fn walks_all_tui_features() {
         ],
     );
     assert!(matches!(app.screen, Screen::Telemetry));
-    press(&mut app, consts::KEY_TAB5);
+    press(&mut app, consts::KEY_LOGS);
     wait_for_log(&mut app, STUB_TEST_LINE);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "logs-after-test",
         &[consts::TITLE_LOGS, STUB_TEST_LINE],
     );
     assert!(
-        app.message == consts::MSG_STARTED_TEST
+        app.message == consts::MSG_STARTED_DEVICE_TEST
+            || app.message == consts::MSG_STARTED_TEST
             || app.message == consts::MSG_TEST_FINISHED
             || app.message.contains("exited"),
         "unexpected test message: {}",
         app.message
     );
 
-    press(&mut app, consts::KEY_TAB2);
+    press(&mut app, consts::KEY_ESC);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "devices",
         &[
-            consts::TITLE_PROFILE,
-            consts::CLASS_USB,
-            consts::CLASS_SOUND,
-            consts::CLASS_SERIAL,
+            consts::TITLE_RIG_SHARED,
+            consts::SUBTYPE_REVBURNER,
+            consts::EFFECT_ENGINE,
+            consts::EFFECT_TYRE_SLIP,
         ],
     );
-    assert!(matches!(app.screen, Screen::Devices));
+    assert!(matches!(app.screen, Screen::Rig));
 
     press(&mut app, consts::KEY_SPACE);
-    shot(&mut step, &shots, &app, "devices-toggled", &["Saved"]);
+    shot(&mut step, &shots, &mut app, "devices-toggled", &["Saved"]);
     press(&mut app, consts::KEY_SPACE);
 
     press(&mut app, consts::KEY_EDIT);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "device-editor",
         &[
             consts::TITLE_DEVICE_EDITOR,
@@ -224,7 +207,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "device-editor-test",
         &[consts::TITLE_DEVICE_EDITOR, consts::TITLE_DEVICE_TEST],
     );
@@ -235,7 +218,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "device-editor-class-cycled",
         &[consts::CLASS_SOUND],
     );
@@ -249,7 +232,7 @@ fn walks_all_tui_features() {
     app.form.field_index = devid_index;
     press(&mut app, consts::KEY_ENTER);
     press_char(&mut app, 'x');
-    shot(&mut step, &shots, &app, "device-editor-typing", &[]);
+    shot(&mut step, &shots, &mut app, "device-editor-typing", &[]);
     let buffer = app.form.edit_buffer.as_deref().unwrap_or("");
     assert!(
         buffer.ends_with('x'),
@@ -257,14 +240,14 @@ fn walks_all_tui_features() {
     );
     press(&mut app, consts::KEY_ESC);
     leave_editor(&mut app);
-    assert!(matches!(app.screen, Screen::Devices));
+    assert!(matches!(app.screen, Screen::Rig));
 
     press(&mut app, consts::KEY_DOWN);
     press(&mut app, consts::KEY_G_UPPER);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "devices-reordered",
         &[consts::EFFECT_ENGINE],
     );
@@ -273,15 +256,15 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "device-tune",
-        &[consts::TITLE_TUNE, consts::TITLE_DEVICE_TEST],
+        &[consts::TITLE_TUNE],
     );
     press(&mut app, consts::KEY_CALIBRATE);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "seat-sweep-from-tune",
         &[
             consts::TITLE_SEAT_SWEEP,
@@ -291,21 +274,24 @@ fn walks_all_tui_features() {
     );
     assert!(matches!(app.screen, Screen::SeatSweep));
     press(&mut app, consts::KEY_ESC);
-    assert!(matches!(app.screen, Screen::DeviceTune));
+    assert!(matches!(app.screen, Screen::Rig));
     press(&mut app, consts::KEY_RIGHT);
     press(&mut app, consts::KEY_ESC);
-    leave_editor(&mut app);
+    if matches!(app.screen, Screen::Confirm(ConfirmKind::DiscardUnsaved)) {
+        press(&mut app, consts::KEY_CONFIRM_YES);
+    }
+    assert!(matches!(app.screen, Screen::Rig));
 
     press(&mut app, consts::KEY_ADD);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "device-add-blank",
         &[consts::TITLE_DEVICE_EDITOR],
     );
     press(&mut app, consts::KEY_SAVE);
-    shot(&mut step, &shots, &app, "device-add-validation", &[]);
+    shot(&mut step, &shots, &mut app, "device-add-validation", &[]);
     assert!(app.form.error.is_some() || !app.message.is_empty());
     leave_editor(&mut app);
 
@@ -313,7 +299,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "templates",
         &[consts::TITLE_TEMPLATES],
     );
@@ -321,7 +307,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "confirm-template",
         &[consts::CONFIRM_TEMPLATE],
     );
@@ -329,18 +315,18 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "devices-after-template",
         &[consts::EFFECT_GEAR],
     );
 
     press(&mut app, consts::KEY_DUPLICATE);
-    shot(&mut step, &shots, &app, "devices-duplicated", &[]);
+    shot(&mut step, &shots, &mut app, "devices-duplicated", &[]);
     press(&mut app, consts::KEY_DELETE);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "confirm-delete-device",
         &[consts::CONFIRM_DELETE_DEVICE],
     );
@@ -350,7 +336,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "profile-edit",
         &[consts::TITLE_PROFILE, consts::KEY_PROFILE_NAME],
     );
@@ -361,28 +347,28 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "devices-new-profile",
         &[consts::TITLE_PROFILE],
     );
     press(&mut app, consts::KEY_PREV_PROFILE);
-    shot(&mut step, &shots, &app, "devices-profile-switched", &[]);
+    shot(&mut step, &shots, &mut app, "devices-profile-switched", &[]);
 
     press(&mut app, consts::KEY_DELETE_UPPER);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "confirm-delete-profile",
         &[consts::CONFIRM_DELETE_PROFILE],
     );
     press(&mut app, consts::KEY_CONFIRM_NO);
 
-    press(&mut app, consts::KEY_TAB3);
+    press(&mut app, consts::KEY_SETUP);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "settings",
         &[
             consts::TITLE_SETTINGS,
@@ -396,7 +382,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "settings-flags",
         &[
             consts::TITLE_FLAGS,
@@ -413,7 +399,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "confirm-discard-flags",
         &[consts::CONFIRM_DISCARD_UNSAVED],
     );
@@ -425,7 +411,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "settings-simd",
         &[
             consts::TITLE_SIMD,
@@ -439,12 +425,12 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "settings-lua",
         &[consts::TITLE_LUA],
     );
     press(&mut app, consts::KEY_ENTER);
-    shot(&mut step, &shots, &app, "settings-lua-copied", &[]);
+    shot(&mut step, &shots, &mut app, "settings-lua-copied", &[]);
     press(&mut app, consts::KEY_ESC);
 
     open_settings_item(&mut app, consts::SETTINGS_INDEX_TACH);
@@ -452,7 +438,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "settings-tach",
         &[consts::TITLE_TACH, consts::DIAGRAM_TITLE_LEDS],
     );
@@ -465,7 +451,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "settings-tyres",
         &[consts::TITLE_TYRES, consts::DIAGRAM_TITLE_CHASSIS],
     );
@@ -475,7 +461,7 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "settings-diagnostics",
         &[consts::TITLE_DIAGNOSTICS, consts::LABEL_GROUPS],
     );
@@ -485,28 +471,28 @@ fn walks_all_tui_features() {
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "settings-raw",
         &[consts::TITLE_RAW],
     );
     press(&mut app, consts::KEY_ESC);
 
-    press(&mut app, consts::KEY_TAB5);
+    press(&mut app, consts::KEY_LOGS);
     press(&mut app, consts::KEY_SPACE);
     shot(
         &mut step,
         &shots,
-        &app,
+        &mut app,
         "logs-filtered",
         &[consts::TITLE_LOGS, consts::LOG_FILTER_PREFIX],
     );
 
-    press(&mut app, consts::KEY_START);
-    assert!(matches!(app.screen, Screen::Dashboard));
+    press(&mut app, consts::KEY_ESC);
+    assert!(matches!(app.screen, Screen::Rig));
 
-    let tiny = render_text(&app, TINY_WIDTH, TINY_HEIGHT);
+    let tiny = render_text(&mut app, TINY_WIDTH, TINY_HEIGHT);
     assert!(tiny.contains(consts::TOO_SMALL_TITLE));
-    shots.save("too-small", &app, TINY_WIDTH, TINY_HEIGHT);
+    shots.save("too-small", &mut app, TINY_WIDTH, TINY_HEIGHT);
 
     assert!(!app.should_quit);
     press(&mut app, consts::KEY_QUIT);
@@ -523,12 +509,6 @@ fn wait_for_log(app: &mut App, needle: &str) {
     }
 }
 
-fn dump_has_march(dump: &str) -> bool {
-    consts::TELEMETRY_FLOW_FRAMES
-        .iter()
-        .any(|frame| dump.contains(frame.trim()))
-}
-
 fn leave_editor(app: &mut App) {
     if matches!(app.screen, Screen::Confirm(ConfirmKind::DiscardUnsaved)) {
         press(app, consts::KEY_CONFIRM_YES);
@@ -541,7 +521,7 @@ fn leave_editor(app: &mut App) {
 }
 
 fn open_settings_item(app: &mut App, index: usize) {
-    press(app, consts::KEY_TAB3);
+    press(app, consts::KEY_SETUP);
     app.settings_index = index;
     press(app, consts::KEY_ENTER);
 }
@@ -579,7 +559,7 @@ fn seed_files(root: &Path) {
 }
 
 fn apply_seat_sweep_filter(app: &mut App, step: &mut usize, shots: &ShotSink) {
-    press(app, consts::KEY_TAB2);
+    press(app, consts::KEY_ESC);
     select_profile_with_sound(app);
     open_settings_item(app, consts::SETTINGS_INDEX_SEAT_SWEEP);
     shot(
@@ -885,7 +865,7 @@ impl ShotSink {
         Self { dir }
     }
 
-    fn save(&self, name: &str, app: &App, width: u16, height: u16) {
+    fn save(&self, name: &str, app: &mut App, width: u16, height: u16) {
         let Some(dir) = &self.dir else {
             return;
         };
@@ -895,7 +875,7 @@ impl ShotSink {
     }
 }
 
-fn shot(step: &mut usize, shots: &ShotSink, app: &App, name: &str, needles: &[&str]) {
+fn shot(step: &mut usize, shots: &ShotSink, app: &mut App, name: &str, needles: &[&str]) {
     *step += 1;
     let dump = render_text(app, SHOT_WIDTH, SHOT_HEIGHT);
     for needle in needles {
@@ -907,7 +887,7 @@ fn shot(step: &mut usize, shots: &ShotSink, app: &App, name: &str, needles: &[&s
     shots.save(&format!("{step:02}-{name}"), app, SHOT_WIDTH, SHOT_HEIGHT);
 }
 
-fn render_text(app: &App, width: u16, height: u16) -> String {
+fn render_text(app: &mut App, width: u16, height: u16) -> String {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
@@ -922,7 +902,7 @@ fn render_text(app: &App, width: u16, height: u16) -> String {
     out
 }
 
-fn capture_json(app: &App, width: u16, height: u16, name: &str) -> Value {
+fn capture_json(app: &mut App, width: u16, height: u16, name: &str) -> Value {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();

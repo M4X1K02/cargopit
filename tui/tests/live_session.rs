@@ -48,27 +48,25 @@ fn live_session_shows_dr2_on_signal_path() {
         "running games missing DR2: {names:?} telemetry={second:?}"
     );
 
-    let dump = render_dashboard(&app);
-    assert!(dump.contains(consts::DIAGRAM_TITLE_PIPELINE), "{dump}");
+    let dump = render_dashboard(&mut app);
+    assert!(dump.contains(consts::VIEW_RIG), "{dump}");
     assert!(
         dump.contains(DR2_CONFIG_NAME) || dump.contains("DiRT"),
-        "dashboard missing DR2 title\n{dump}"
+        "rig missing DR2 title\n{dump}"
     );
     if sending {
         assert!(dump.contains(consts::LABEL_TELEMETRY_LIVE), "{dump}");
         assert!(app.telemetry_live);
-        let marching = consts::TELEMETRY_FLOW_FRAMES
-            .iter()
-            .any(|frame| dump.contains(frame.trim()));
         assert!(
-            marching,
-            "live telemetry should march the signal path\n{dump}"
+            dump.contains(&second.rpms.to_string()),
+            "live telemetry should show rpm on the rig\n{dump}"
         );
     } else {
         assert!(
             dump.contains(consts::LABEL_TELEMETRY_RUNNING)
                 || dump.contains(consts::LABEL_TELEMETRY_IDLE)
-                || dump.contains(consts::LABEL_TELEMETRY_MENU),
+                || dump.contains(consts::LABEL_TELEMETRY_MENU)
+                || dump.contains(consts::LABEL_NO_SIM),
             "expected running/idle/menu telemetry marker\n{dump}"
         );
         assert!(
@@ -88,7 +86,7 @@ fn live_session_shows_dr2_on_signal_path() {
     eprintln!("{dump}");
 }
 
-fn render_dashboard(app: &App) -> String {
+fn render_dashboard(app: &mut App) -> String {
     let backend = TestBackend::new(DASH_WIDTH, DASH_HEIGHT);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
