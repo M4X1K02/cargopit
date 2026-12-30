@@ -27,7 +27,7 @@ const HAPTIC_HZ: u32 = 40;
 const HAPTIC_AMP: u32 = 100;
 const HAPTIC_THRESHOLD: f64 = 0.2;
 const HAPTIC_DURATION_S: f64 = 0.10;
-const AMPLITUDE_UNITY: u32 = 100;
+const AMPLITUDE_UNITY: u32 = cargopit_config::shaker_trace::COMMAND_AMPLITUDE_UNITY;
 const TONE_MIN_HZ: f64 = 32.0;
 const TONE_MAX_HZ: f64 = 120.0;
 const OUTPUT_LP_HZ: f64 = TONE_MAX_HZ;
@@ -135,6 +135,8 @@ pub struct SoundAbsTick {
 pub struct ShakerVoice {
     tone: Tone,
     channels: usize,
+    peaks: Option<cargopit_config::shaker_trace::Peaks>,
+    connected: bool,
     #[cfg(test)]
     renders: u64,
 }
@@ -147,9 +149,16 @@ impl ShakerVoice {
         Self {
             tone,
             channels,
+            peaks: None,
+            connected: false,
             #[cfg(test)]
             renders: 0,
         }
+    }
+
+    /// Number of interleaved output channels produced by this voice.
+    pub fn channels(&self) -> u8 {
+        self.channels as u8
     }
 
     #[cfg(test)]
@@ -162,7 +171,38 @@ impl ShakerVoice {
     }
 
     pub fn update_traced(&mut self, frame: &Telemetry, clock: &impl Clock) -> SoundPlay {
-        self.tone.update(frame, clock)
+        let played = self.tone.update(frame, clock);
+        if let Some(peaks) = self.peaks.as_mut() {
+            peaks.record(
+                cargopit_config::shaker_trace::current_slot(),
+                self.tone.curr_frequency,
+                self.tone.curr_amplitude,
+            );
+        }
+        played
+    }
+
+    pub fn enable_command_trace(&mut self) {
+        self.peaks = Some(cargopit_config::shaker_trace::Peaks::default());
+    }
+
+    pub fn command_trace(&self, slot: u64) -> Vec<cargopit_config::shaker_trace::Point> {
+        self.peaks
+            .as_ref()
+            .map_or_else(Vec::new, |peaks| peaks.points(slot))
+    }
+
+    pub(crate) fn set_connected(&mut self, connected: bool) {
+        self.connected = connected;
+    }
+
+    pub fn connected(&self) -> bool {
+        self.connected
+    }
+
+    /// True after the command has ended and the rendered release has faded.
+    pub fn is_silent(&self) -> bool {
+        self.tone.curr_frequency <= 0.0 && self.tone.play_gain <= SILENCE_GAIN
     }
 
     pub fn render(&mut self, nbytes: usize) -> Vec<u8> {
@@ -983,6 +1023,20 @@ mod tests {
         assert!(voice.update(&frame, &VirtualClock::new()).is_none());
         frame.set_gear(THIRD);
         assert!(voice.update(&frame, &VirtualClock::new()).is_some());
+    }
+
+    #[test]
+    fn gear_voice_reports_silence_only_after_its_release_finishes() {
+        const FIRST_GEAR: u32 = 2;
+        const TEST_SECONDS: usize = 2;
+        let mut voice = effect_voice(VibrationEffect::GearShift);
+        assert!(voice.is_silent());
+        let mut frame = Telemetry::new();
+        frame.set_gear(FIRST_GEAR);
+        voice.update(&frame, &VirtualClock::new());
+        assert!(!voice.is_silent());
+        voice.render(SAMPLE_RATE as usize * TEST_SECONDS * BYTES_PER_SAMPLE * CHANNELS);
+        assert!(voice.is_silent());
     }
 
     #[test]

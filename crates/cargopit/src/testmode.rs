@@ -61,6 +61,7 @@ const IDLE_HOLD_US: u64 = 1_000_000;
 const FOCUSED_EFFECT_HOLD_US: u64 = 500_000;
 const FOCUSED_GEAR_HOLD_US: u64 = 125_000;
 const RPM_IDLE: u32 = 1000;
+const RPM_SILENT: u32 = 0;
 const RPM_MAX: u32 = 8000;
 const RPM_SWEEP_STEP: u32 = 50;
 const VELOCITY_CRUISE: u32 = 160;
@@ -589,9 +590,7 @@ where
     }
 
     fn run_focused_engine(&mut self) {
-        self.frame.set_gas(GAS_CRUISE);
-        self.frame.set_rpms(RPM_MAX);
-        self.phase(MSG_REV, FOCUSED_EFFECT_HOLD_US, Mod::None);
+        self.rev_engine();
     }
 
     fn run_focused_gear(&mut self) {
@@ -600,12 +599,19 @@ where
     }
 
     fn run_engine(&mut self) {
+        self.rev_engine();
+        self.phase(MSG_RPM_IDLE, PHASE_HOLD_US, Mod::None);
+    }
+
+    fn rev_engine(&mut self) {
+        if self.halted() {
+            return;
+        }
         self.frame.set_gas(GAS_CRUISE);
         self.announce(MSG_REV);
         self.sweep(RPM_IDLE, RPM_MAX);
         self.sweep(RPM_MAX, RPM_IDLE);
         self.frame.set_rpms(RPM_IDLE);
-        self.phase(MSG_RPM_IDLE, PHASE_HOLD_US, Mod::None);
     }
 
     fn run_gear(&mut self) {
@@ -661,11 +667,7 @@ where
     }
 
     fn run_lights(&mut self) {
-        self.frame.set_gas(GAS_CRUISE);
-        self.announce(MSG_REV);
-        self.sweep(RPM_IDLE, RPM_MAX);
-        self.sweep(RPM_MAX, RPM_IDLE);
-        self.frame.set_rpms(RPM_IDLE);
+        self.rev_engine();
         self.phase(MSG_RPM_IDLE, PHASE_HOLD_US, Mod::None);
         self.frame.set_player_flag(FLAG_GREEN);
         self.phase(MSG_GREEN, PHASE_HOLD_US, Mod::None);
@@ -688,7 +690,21 @@ where
     fn finish(&mut self) {
         if self.stopped {
             self.announce(MSG_STOPPED);
-            reset_idle(&mut self.frame);
+        }
+        // A final shift to neutral would retrigger a gear shaker while stopping.
+        let gear = self.frame.gear();
+        let gear_char = self
+            .frame
+            .gearc()
+            .chars()
+            .next()
+            .unwrap_or(GEAR_CHAR_NEUTRAL);
+        reset_idle(&mut self.frame);
+        set_gear(&mut self.frame, gear, gear_char);
+        self.frame.set_rpms(RPM_SILENT);
+        self.frame.set_idlerpm(RPM_SILENT);
+        self.frame.set_maxrpm(RPM_SILENT);
+        if self.stopped {
             self.record();
         }
         self.frame.set_simon(false);
@@ -1083,7 +1099,7 @@ mod tests {
         assert!(!run.simon);
         assert_eq!(run.simstatus, STATUS_OFF);
         assert_eq!(run.velocity, VELOCITY_IDLE);
-        assert_eq!(run.rpms, RPM_IDLE);
+        assert_eq!(run.rpms, RPM_SILENT);
         assert!(run.trace.iter().any(|tick| tick.simon));
     }
 
@@ -1148,6 +1164,31 @@ mod tests {
         assert_eq!(run.tick_count, tick_count(FOCUSED_GEAR_HOLD_US) + 1);
         assert_eq!(run.trace[0].gear, GEAR_FIRST);
         assert_eq!(run.trace[0].gear_char, b'1');
+        assert_eq!(run.trace.last().unwrap().gear, GEAR_FIRST);
+        assert_eq!(run.trace.last().unwrap().rpms, RPM_SILENT);
+    }
+
+    #[test]
+    fn focused_engine_sweeps_up_and_down_then_silences() {
+        let subject = TestSubject::haptic(DeviceKind::Sound, EFFECT_ENGINE);
+        let run = run(&focused_options(&[subject]), &mut |_| false);
+        assert_eq!(run.tick_count, sweep_ticks() + 1);
+        let rpms: Vec<u32> = run.trace.iter().map(|tick| tick.rpms).collect();
+        let redline = rpms.iter().position(|rpm| *rpm == RPM_MAX).unwrap();
+        assert!(rpms[..=redline].windows(2).all(|pair| pair[0] <= pair[1]));
+        assert!(rpms[redline..].windows(2).all(|pair| pair[0] >= pair[1]));
+        assert_eq!(rpms[0], RPM_IDLE);
+        assert_eq!(*rpms.last().unwrap(), RPM_SILENT);
+    }
+
+    #[test]
+    fn stopping_a_gear_test_does_not_send_an_extra_shift() {
+        let subject = TestSubject::haptic(DeviceKind::Sound, EFFECT_GEAR);
+        let run = run(&focused_options(&[subject]), &mut |ticks| ticks >= 2);
+        assert!(run.stopped);
+        assert!(run.trace.iter().all(|tick| tick.gear == GEAR_FIRST));
+        assert_eq!(run.trace.last().unwrap().rpms, RPM_SILENT);
+        assert!(!run.simon);
     }
 
     #[test]
@@ -1200,7 +1241,7 @@ mod tests {
         assert!(run.lines.iter().any(|line| line.contains(MSG_REV)));
         assert!(!run.lines.iter().any(|line| line.contains(MSG_FINISHED)));
         assert_eq!(run.velocity, VELOCITY_IDLE);
-        assert_eq!(run.rpms, RPM_IDLE);
+        assert_eq!(run.rpms, RPM_SILENT);
         assert_eq!(run.flag, FLAG_GREEN);
         assert_eq!(run.gear, GEAR_NEUTRAL);
         assert!(!run.simon);

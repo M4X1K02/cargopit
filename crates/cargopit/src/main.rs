@@ -14,6 +14,7 @@ use cargopit::devices::{self, InitNotice, LoadedDevices};
 use cargopit::games::{self, PlayAction, PlayPhase, SeenSim};
 use cargopit::log::{self, Level};
 use cargopit::scheduler::{self, TimerKind};
+use cargopit::shaker_trace;
 use cargopit::simd::{self, EnsureStart, EnsureStatus};
 use cargopit::stdin_quit;
 use cargopit::tach;
@@ -22,7 +23,7 @@ use cargopit::tyres::{self, TyreSimFlags};
 use cargopit::udp;
 use cargopit_devices::clock::{Clock, SystemClock};
 use cargopit_devices::telemetry::Telemetry;
-use cargopit_devices::transport::{PulseOutcome, PulseSession};
+use cargopit_devices::transport::{PulseOutcome, PulseSession, ShakerEvent};
 use simapi_sys::GameSession;
 
 const STOP_SIGNAL_NONE: i32 = 0;
@@ -65,8 +66,488 @@ fn main() -> ExitCode {
         ProgramAction::Play => play(&parsed),
         ProgramAction::Test => test_mode(&parsed),
         ProgramAction::ConfigTach => config_tach(&parsed),
+        ProgramAction::HapticsReplay => haptics_replay(&parsed),
+        ProgramAction::HapticsCalibration => haptics_calibration(&parsed),
+        ProgramAction::HapticsProfile => haptics_profile(&parsed),
+        ProgramAction::HapticsImportInspect => haptics_import_inspect(&parsed),
+        ProgramAction::HapticsMigrateCheck => haptics_migrate_check(&parsed),
+        ProgramAction::HapticsMigrateUnsupported => {
+            eprintln!("haptics migrate: only --check preflight is available; apply and rollback are not implemented");
+            ExitCode::FAILURE
+        }
         ProgramAction::Exit => ExitCode::SUCCESS,
     }
+}
+
+fn haptics_migrate_check(parsed: &cli::Invocation) -> ExitCode {
+    let path = parsed
+        .migration_config
+        .as_ref()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(cargopit_config::paths::default_config_path);
+    let result = (|| -> Result<_, Box<dyn std::error::Error>> {
+        let contents = std::fs::read_to_string(&path)?;
+        let config = cargopit_config::config::parse_cargopit(&contents)?;
+        Ok(cargopit::migration_check::inspect(&config))
+    })();
+    match result {
+        Ok(report) => {
+            let blocked = report.profiles.iter().any(|profile| {
+                profile.status == cargopit::migration_check::PreflightStatus::Blocked
+            });
+            let output = serde_json::json!({"stage":"preflight_only", "profiles":report.profiles});
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&output).expect("serializable preflight")
+            );
+            if blocked {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Err(error) => {
+            eprintln!("haptics migrate --check: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn haptics_import_inspect(parsed: &cli::Invocation) -> ExitCode {
+    let result = parsed
+        .import_inspect
+        .as_ref()
+        .ok_or_else(|| "missing import inspection arguments".into())
+        .and_then(run_import_inspect);
+    match result {
+        Ok(()) => {
+            println!("inspection report written; routes and formulas remain disabled");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("haptics import inspect: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_import_inspect(args: &cli::ImportInspect) -> Result<(), Box<dyn std::error::Error>> {
+    let input = std::fs::File::open(&args.input)?;
+    let original = serde_json::from_reader(input)?;
+    let mappings: std::collections::BTreeMap<String, String> = args
+        .mapping
+        .as_ref()
+        .map(|path| -> Result<_, Box<dyn std::error::Error>> {
+            Ok(serde_json::from_reader(std::fs::File::open(path)?)?)
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let inherited_gain = args.global_gain.as_deref().map(str::parse).transpose()?;
+    let report = cargopit_haptics::shaker_import::inspect_profile_with_inherited_gain(
+        original,
+        &mappings,
+        inherited_gain,
+    )?;
+    let data = serde_json::to_vec_pretty(&report)?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&args.output)?;
+    output.write_all(&data)?;
+    Ok(())
+}
+
+fn haptics_profile(parsed: &cli::Invocation) -> ExitCode {
+    let result = parsed
+        .profile
+        .as_ref()
+        .ok_or_else(|| "missing profile action".into())
+        .and_then(run_profile);
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("haptics profile: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+// The sidecar stays in place so every writer locks the same inode, even while
+// the book itself is atomically replaced. Closing the file releases the lock.
+fn lock_profile_book(path: &std::path::Path) -> io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+
+    const PROFILE_LOCK_SUFFIX: &str = ".lock";
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(PROFILE_LOCK_SUFFIX);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(name)?;
+    loop {
+        // SAFETY: the live file owns this descriptor until the lock is released.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(file);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+fn run_profile(command: &cli::ProfileCommand) -> Result<String, Box<dyn std::error::Error>> {
+    use cargopit_haptics::shaker_profiles::{ProfileBinding, ShakerProfile, ShakerProfileBook};
+    use cli::ProfileCommand;
+    use std::path::Path;
+
+    let book_path = match command {
+        ProfileCommand::Add { book, .. }
+        | ProfileCommand::Bind { book, .. }
+        | ProfileCommand::Clone { book, .. }
+        | ProfileCommand::Gain { book, .. }
+        | ProfileCommand::Mute { book, .. }
+        | ProfileCommand::EffectGain { book, .. }
+        | ProfileCommand::GroupSet { book, .. }
+        | ProfileCommand::GroupAssign { book, .. }
+        | ProfileCommand::RouteClear { book, .. }
+        | ProfileCommand::RouteSet { book, .. }
+        | ProfileCommand::RouteRemove { book, .. }
+        | ProfileCommand::Export { book, .. }
+        | ProfileCommand::List { book } => Path::new(book),
+    };
+    let _lock = if matches!(
+        command,
+        ProfileCommand::Add { .. }
+            | ProfileCommand::Bind { .. }
+            | ProfileCommand::Clone { .. }
+            | ProfileCommand::Gain { .. }
+            | ProfileCommand::Mute { .. }
+            | ProfileCommand::EffectGain { .. }
+            | ProfileCommand::GroupSet { .. }
+            | ProfileCommand::GroupAssign { .. }
+            | ProfileCommand::RouteClear { .. }
+            | ProfileCommand::RouteSet { .. }
+            | ProfileCommand::RouteRemove { .. }
+    ) {
+        Some(lock_profile_book(book_path)?)
+    } else {
+        None
+    };
+    if !matches!(command, ProfileCommand::Add { .. }) {
+        std::fs::metadata(book_path)?;
+    }
+    let mut book = ShakerProfileBook::load(book_path)?;
+    match command {
+        ProfileCommand::List { .. } => return Ok(serde_json::to_string_pretty(&book)?),
+        ProfileCommand::Export {
+            name,
+            output,
+            include_routing,
+            ..
+        } => {
+            let profile = book.export_profile(name, *include_routing)?;
+            let data = serde_json::to_vec_pretty(&profile.settings)?;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(output)?;
+            file.write_all(&data)?;
+            return Ok("profile exported".to_owned());
+        }
+        ProfileCommand::Add { name, settings, .. } => {
+            let settings = serde_json::from_reader(std::fs::File::open(settings)?)?;
+            book.profiles.push(ShakerProfile {
+                name: name.clone(),
+                settings,
+            });
+        }
+        ProfileCommand::Bind {
+            name, game, car, ..
+        } => {
+            book.bindings
+                .retain(|binding| binding.game != *game || binding.car != *car);
+            book.bindings.push(ProfileBinding {
+                game: game.clone(),
+                car: car.clone(),
+                profile: name.clone(),
+            });
+        }
+        ProfileCommand::Clone { source, name, .. } => book.clone_profile(source, name)?,
+        ProfileCommand::Gain { name, gain, .. } => book.set_gain(name, gain.parse()?)?,
+        ProfileCommand::Mute {
+            name,
+            effect,
+            muted,
+            ..
+        } => {
+            let effect = serde_json::from_value(serde_json::Value::String(effect.clone()))?;
+            book.set_effect_mute(name, effect, *muted)?;
+        }
+        ProfileCommand::EffectGain {
+            name, effect, gain, ..
+        } => {
+            let effect = serde_json::from_value(serde_json::Value::String(effect.clone()))?;
+            book.set_effect_gain(name, effect, gain.parse()?)?;
+        }
+        ProfileCommand::GroupSet {
+            name,
+            group,
+            gain,
+            mute,
+            solo,
+            ..
+        } => {
+            book.set_group(
+                name,
+                cargopit_haptics::haptics_replay::GroupMix {
+                    name: group.clone(),
+                    gain: gain.parse()?,
+                    mute: *mute,
+                    solo: *solo,
+                },
+            )?;
+        }
+        ProfileCommand::GroupAssign {
+            name,
+            effect,
+            group,
+            ..
+        } => {
+            let effect = serde_json::from_value(serde_json::Value::String(effect.clone()))?;
+            book.set_effect_group(name, effect, group.as_deref())?;
+        }
+        ProfileCommand::RouteClear { name, .. } => book.clear_routes(name)?,
+        ProfileCommand::RouteSet {
+            name,
+            effect,
+            location,
+            channel,
+            gain,
+            mute,
+            solo,
+            ..
+        } => {
+            let route = cargopit_haptics::haptics_replay::Route {
+                effect: serde_json::from_value(serde_json::Value::String(effect.clone()))?,
+                location: serde_json::from_value(serde_json::Value::String(location.clone()))?,
+                channel: channel.parse()?,
+                gain: gain.parse()?,
+                mute: *mute,
+                solo: *solo,
+            };
+            book.set_route(name, route)?;
+        }
+        ProfileCommand::RouteRemove {
+            name,
+            effect,
+            location,
+            channel,
+            ..
+        } => {
+            let effect = serde_json::from_value(serde_json::Value::String(effect.clone()))?;
+            let location = serde_json::from_value(serde_json::Value::String(location.clone()))?;
+            book.remove_route(name, effect, location, channel.parse()?)?;
+        }
+    }
+    book.save(book_path)?;
+    Ok("profile book saved".to_owned())
+}
+
+fn haptics_calibration(parsed: &cli::Invocation) -> ExitCode {
+    let result = parsed
+        .calibration
+        .as_ref()
+        .ok_or_else(|| "missing calibration action".into())
+        .and_then(run_calibration);
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("haptics calibration: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_calibration(
+    command: &cli::CalibrationCommand,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use cargopit_config::calibration::{CalibrationBook, MAX_SENSITIVITY};
+    use cli::CalibrationCommand;
+    use std::path::Path;
+
+    let (path, game, car) = match command {
+        CalibrationCommand::Learn {
+            path, game, car, ..
+        }
+        | CalibrationCommand::Reset { path, game, car }
+        | CalibrationCommand::Status { path, game, car }
+        | CalibrationCommand::Sensitivity {
+            path, game, car, ..
+        }
+        | CalibrationCommand::Freeze {
+            path, game, car, ..
+        } => (path, game, car),
+    };
+    if game.trim().is_empty() || car.trim().is_empty() {
+        return Err("game and car must not be empty".into());
+    }
+    let path = Path::new(path);
+    let mut book = CalibrationBook::load(path)?;
+    let message = match command {
+        CalibrationCommand::Status { .. } => {
+            return Ok(serde_json::to_string_pretty(
+                book.find(game, car).ok_or("calibration not found")?,
+            )?);
+        }
+        CalibrationCommand::Learn { input, .. } => {
+            let replay: cargopit_haptics::haptics_replay::Replay =
+                serde_json::from_reader(std::fs::File::open(input)?)?;
+            let count = replay.learn(book.get_or_insert(game, car))?;
+            format!("learned from {count} valid frames")
+        }
+        CalibrationCommand::Reset { .. } => {
+            book.find_mut(game, car)
+                .ok_or("calibration not found")?
+                .reset();
+            "calibration reset".to_owned()
+        }
+        CalibrationCommand::Freeze { frozen, .. } => {
+            book.find_mut(game, car)
+                .ok_or("calibration not found")?
+                .frozen = *frozen;
+            format!("calibration frozen: {frozen}")
+        }
+        CalibrationCommand::Sensitivity { value, .. } => {
+            let value: f64 = value.parse()?;
+            if !value.is_finite() || !(0.0..=MAX_SENSITIVITY).contains(&value) {
+                return Err(format!("sensitivity must be between 0 and {MAX_SENSITIVITY}").into());
+            }
+            book.find_mut(game, car)
+                .ok_or("calibration not found")?
+                .sensitivity = value;
+            format!("calibration sensitivity: {value}")
+        }
+    };
+    book.save(path)?;
+    Ok(message)
+}
+
+fn haptics_replay(parsed: &cli::Invocation) -> ExitCode {
+    let result = (|| -> Result<Vec<f32>, Box<dyn std::error::Error>> {
+        let input = std::fs::File::open(parsed.replay_input.as_deref().ok_or("missing input")?)?;
+        let mut document: serde_json::Value = serde_json::from_reader(input)?;
+        if let Some(selection) = &parsed.replay_profile {
+            apply_replay_profile(&mut document, selection)?;
+        }
+        let replay: cargopit_haptics::haptics_replay::Replay = serde_json::from_value(document)?;
+        replay.validate()?;
+        let calibration = parsed
+            .replay_calibration
+            .as_ref()
+            .map(|selection| -> Result<_, Box<dyn std::error::Error>> {
+                let book = cargopit_config::calibration::CalibrationBook::load(
+                    std::path::Path::new(&selection.path),
+                )?;
+                book.find(&selection.game, &selection.car)
+                    .cloned()
+                    .ok_or_else(|| "calibration not found".into())
+            })
+            .transpose()?;
+        if parsed
+            .replay_trace
+            .as_ref()
+            .is_some_and(|path| Some(path) == parsed.replay_output.as_ref())
+        {
+            return Err("replay output and trace paths must differ".into());
+        }
+        let output_path = parsed.replay_output.as_deref().ok_or("missing output")?;
+        let output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(output_path)?;
+        let mut writer = io::BufWriter::new(output);
+        let trace_file = match parsed
+            .replay_trace
+            .as_ref()
+            .map(|path| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+            })
+            .transpose()
+        {
+            Ok(trace_file) => trace_file,
+            Err(error) => {
+                drop(writer);
+                std::fs::remove_file(output_path)?;
+                return Err(error.into());
+            }
+        };
+        let mut trace_writer = trace_file.map(io::BufWriter::new);
+        let peaks = cargopit_haptics::haptics_replay::render_with_trace(
+            &replay,
+            &mut writer,
+            calibration.as_ref(),
+            trace_writer.as_mut().map(|writer| writer as &mut dyn Write),
+        )?;
+        writer.flush()?;
+        if let Some(trace) = &mut trace_writer {
+            trace.flush()?;
+        }
+        Ok(peaks)
+    })();
+    match result {
+        Ok(peaks) => {
+            let values = peaks
+                .iter()
+                .map(|peak| format!("{peak:.4}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("rendered PCM peak: {values}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("haptics replay: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn apply_replay_profile(
+    document: &mut serde_json::Value,
+    selection: &cli::ReplayProfile,
+) -> Result<(), Box<dyn std::error::Error>> {
+    const TIMELINE_KEYS: [&str; 2] = ["end_ms", "frames"];
+    let timeline = document.as_object_mut().ok_or("replay must be an object")?;
+    if timeline
+        .keys()
+        .any(|key| !TIMELINE_KEYS.contains(&key.as_str()))
+    {
+        return Err("a replay using --profile must contain only end_ms and frames".into());
+    }
+    let book = cargopit_haptics::shaker_profiles::ShakerProfileBook::load(std::path::Path::new(
+        &selection.path,
+    ))?;
+    let profile = book
+        .select(&selection.game, &selection.car)?
+        .ok_or("no shaker profile selected")?;
+    timeline.extend(profile.settings.clone());
+    Ok(())
 }
 
 fn play(parsed: &cli::Invocation) -> ExitCode {
@@ -75,6 +556,9 @@ fn play(parsed: &cli::Invocation) -> ExitCode {
     }
     slog(parsed, Level::Info, games::MSG_GAMELOOP_MODE);
     let mut pulse = open_pulse(parsed);
+    if let Some(session) = pulse.as_mut() {
+        session.enable_sink_retry();
+    }
     let start = simd::ensure();
     slog_simd_ensure(parsed, &start);
     let code = match start.status() {
@@ -108,6 +592,7 @@ struct PlayLoop {
 
 struct DeviceLoop {
     loaded: LoadedDevices,
+    shaker_trace: Option<shaker_trace::Server>,
     scheduler: scheduler::Scheduler,
     pending: bool,
     tyres: TyreWatch,
@@ -159,6 +644,9 @@ fn run_discovery(parsed: &cli::Invocation, pulse: &mut Option<PulseSession>) -> 
     let quit_poll = _stdin.is_some();
     let mut devices = DeviceLoop {
         loaded: LoadedDevices::empty(),
+        shaker_trace: pulse
+            .as_ref()
+            .and_then(|_| shaker_trace::Server::start(None)),
         scheduler: scheduler::Scheduler::new(),
         pending: false,
         tyres: TyreWatch::new(),
@@ -473,6 +961,9 @@ fn release_configured(
         pulse.disconnect_shakers();
     }
     log_notices(parsed, devices.loaded.release(now_ns));
+    if let Some(trace) = &devices.shaker_trace {
+        trace.set_sources(Vec::new());
+    }
     devices.loaded = LoadedDevices::empty();
     devices.scheduler.clear();
     devices.pending = false;
@@ -616,6 +1107,9 @@ fn tick_devices(parts: &mut PlayParts<'_>, parsed: &cli::Invocation, simulator_a
             supports_haptics,
             parts.pulse.as_mut(),
         );
+        if let Some(trace) = &parts.devices.shaker_trace {
+            trace.set_sources(parts.devices.loaded.enable_shaker_trace());
+        }
         for index in 0..parts.devices.loaded.len() {
             let fps = parts
                 .devices
@@ -628,6 +1122,19 @@ fn tick_devices(parts: &mut PlayParts<'_>, parsed: &cli::Invocation, simulator_a
                 .add_device(index, fps.unwrap_or(0) as i32);
         }
         arm_tyre_check(parts.devices, parsed);
+    }
+    if let Some(pulse) = parts.pulse.as_mut() {
+        for event in pulse.reconcile_shakers(parts.clock.monotonic_ms()) {
+            let message = match event {
+                ShakerEvent::Connected { node, sink } => {
+                    format!("Shaker {node} reconnected to {sink}")
+                }
+                ShakerEvent::Lost { node, sink } => format!(
+                    "Shaker {node} disconnected from {sink}; waiting for the configured sink"
+                ),
+            };
+            slog(parsed, Level::Info, &message);
+        }
     }
     let due = parts.devices.scheduler.poll(parts.clock.monotonic_ms());
     for event in due {
@@ -882,6 +1389,8 @@ fn session_status(session: &mut GameSession) -> i32 {
 }
 
 fn test_mode(parsed: &cli::Invocation) -> ExitCode {
+    STOP_SIGNAL.store(STOP_SIGNAL_NONE, Ordering::Relaxed);
+    install_stop_signals();
     if !prepare_host(parsed) {
         return ExitCode::SUCCESS;
     }
@@ -1029,7 +1538,7 @@ fn print_test_script(
     config: &cargopit_config::config::CargopitConfig,
     subjects: &[testmode::TestSubject],
     device_index: Option<u32>,
-    pulse: Option<&mut PulseSession>,
+    mut pulse: Option<&mut PulseSession>,
 ) {
     let mut session = GameSession::new();
     let open_error = session.try_open_publish_map();
@@ -1038,7 +1547,19 @@ fn print_test_script(
         slog(parsed, Level::Warn, &testmode::map_open_warning(open_error));
     }
     let opened_at_ns = SystemClock::new().monotonic_ns();
-    let mut loaded = load_test_devices(parsed, config, device_index, opened_at_ns, pulse);
+    let trace = pulse
+        .as_ref()
+        .and_then(|_| shaker_trace::Server::start(Some(std::process::id())));
+    let mut loaded = load_test_devices(
+        parsed,
+        config,
+        device_index,
+        opened_at_ns,
+        pulse.as_deref_mut(),
+    );
+    if let Some(trace) = &trace {
+        trace.set_sources(loaded.enable_shaker_trace());
+    }
     let mut device_frame_count = 0;
     let options = testmode::RunOptions {
         subjects,
@@ -1060,10 +1581,17 @@ fn print_test_script(
     };
     let script = testmode::run_frames_with_device(
         &options,
-        &mut |_| false,
+        &mut |_| STOP_SIGNAL.load(Ordering::Relaxed) != STOP_SIGNAL_NONE,
         &mut publish_frame,
         &mut drive_device_frame,
     );
+    if let Some(pulse) = pulse {
+        if script.stopped {
+            pulse.disconnect_shakers();
+        } else {
+            pulse.drain_shakers(|| STOP_SIGNAL.load(Ordering::Relaxed) != STOP_SIGNAL_NONE);
+        }
+    }
     let release_ns =
         opened_at_ns.saturating_add(device_frame_count.saturating_mul(testmode::TICK_NS));
     log_notices(parsed, loaded.release(release_ns));

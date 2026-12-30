@@ -1,6 +1,5 @@
-//! The only module in the Rust workspace that may read a clock.
-//! Device and runtime code will call this trait. Direct `std::time` reads
-//! outside this file fail the parity clock check.
+//! Clock interface for device updates, with a virtual implementation for parity.
+//! Direct clock reads are confined to clock modules.
 
 pub trait Clock {
     fn monotonic_ms(&self) -> u64;

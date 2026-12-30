@@ -120,6 +120,7 @@ jobs:
         cp ./tools/distro/debian/dpkg/${{ matrix.os }}/control ./PKG_SOURCE/DEBIAN/control
         sed -i "s/^Version:.*/Version: ${{ steps.pkgver.outputs.version }}/" ./PKG_SOURCE/DEBIAN/control
         cp ./tools/distro/debian/dpkg/copyright ./PKG_SOURCE/DEBIAN/copyright
+        install -Dm644 ./tools/distro/debian/dpkg/copyright ./PKG_SOURCE/usr/share/doc/cargopit/copyright
         cp ./build/cargopit ./PKG_SOURCE/usr/bin/cargopit
         cp ./build/cargopit-tui ./PKG_SOURCE/usr/bin/cargopit-tui
         cp ./tools/cargopit.desktop ./PKG_SOURCE/usr/share/applications/cargopit.desktop

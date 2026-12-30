@@ -8,6 +8,7 @@ repository.workspace = true
 version.workspace = true
 
 [dependencies]
+cargopit-config = { path = "../cargopit-config" }
 libc = "0.2"
 libpulse-binding = "2.28"
 mlua = { version = "0.10", features = ["lua54"] }

@@ -1,0 +1,15 @@
+{
+  "UseProfileGain": true,
+  "GlobalGain": 80,
+  "EffectsContainers": [
+    {"ContainerType":"GearEffectContainer", "IsEnabled":true, "Gain":40, "GearMode":1},
+    {"ContainerType":"RoadTextureContainer", "IsEnabled":false, "Gain":70},
+    {"ContainerType":"SpeedContainer", "IsEnabled":true, "Gain":50, "AutoMaxSpeed":false, "LowSpeed":15, "HighSpeed":150},
+    {"ContainerType":"TCActiveEffectContainer", "IsEnabled":true, "IsMuted":true, "Gain":60},
+    {"ContainerType":"TractionLossContainer", "IsEnabled":true, "Gain":90},
+    {"ContainerType":"ImpactEffectContainer", "IsEnabled":true, "Gain":80},
+    {"ContainerType":"WheelsLockContainer", "IsEnabled":true, "Gain":30},
+    {"ContainerType":"WheelsSpinAndLockContainer", "IsEnabled":true, "Gain":25}
+  ],
+  "OutputManager": {"ChannelsSettings": {"windows-output": {"IsEnabled":true, "Name":"Speakers"}}}
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Direct clock reads belong in crates/cargopit-devices/src/clock.rs.
+# Direct clock reads belong in the workspace clock modules.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

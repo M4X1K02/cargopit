@@ -50,7 +50,7 @@ pub const UDEV_GROUP_DIALOUT: &str = "dialout";
 pub const UDEV_GROUP_UUCP: &str = "uucp";
 
 pub const ENV_TERM: &str = "TERM";
-pub const ENV_XDG_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
+pub use cargopit_config::keys::ENV_XDG_RUNTIME_DIR;
 
 pub const CONTROL_TIMEOUT_MS: u64 = 500;
 pub const PROC_SELF: &str = "/proc/self";
@@ -175,6 +175,7 @@ pub const KEY_CALIBRATE: KeyCode = KeyCode::Char('c');
 pub const KEY_SETUP: KeyCode = KeyCode::Char('o');
 pub const KEY_LOGS: KeyCode = KeyCode::Char('l');
 pub const KEY_TELEMETRY: KeyCode = KeyCode::Char('v');
+pub const KEY_SHAKER_HISTORY: KeyCode = KeyCode::Char('s');
 pub const KEY_PLAY: KeyCode = KeyCode::Char('p');
 pub const KEY_RESTART: KeyCode = KeyCode::Char('R');
 pub const KEY_STOP: KeyCode = KeyCode::Char('x');
@@ -573,6 +574,20 @@ pub const TITLE_LOGS: &str = "Logs";
 pub const TITLE_TELEMETRY: &str = "Live telemetry";
 pub const TITLE_TELEMETRY_SESSION: &str = "Session";
 pub const TITLE_TELEMETRY_CONTROLS: &str = "Controls";
+pub const TITLE_TELEMETRY_HISTORY: &str = "History";
+pub const LABEL_HISTORY_PAUSED: &str = "paused";
+pub const LABEL_HISTORY_WAITING: &str = "waiting for telemetry";
+pub const LABEL_SHAKER_FREQUENCY: &str = "shaker Hz";
+pub const LABEL_SHAKER_AMPLITUDE: &str = "cmd amp %";
+pub const LABEL_SHAKER_UNAVAILABLE: &str = "Shaker trace unavailable";
+pub const LABEL_SHAKER_NO_STREAMS: &str = "No open shaker streams";
+pub const LABEL_SHAKER_SINK: &str = "Sink";
+pub const LABEL_SHAKER_VOLUME: &str = "vol";
+pub const LABEL_SHAKER_CONNECTED: &str = "connected";
+pub const LABEL_SHAKER_DISCONNECTED: &str = "disconnected";
+pub const LABEL_SHAKER_TRACE_ENDED: &str = "trace ended";
+pub const TELEMETRY_HISTORY_BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+pub const TELEMETRY_HISTORY_SCALE_WIDTH: usize = 14;
 pub const LABEL_SIMAPI: &str = "SIMAPI";
 pub const SIMAPI_LIVE: &str = "live";
 pub const SIMAPI_MAPPED: &str = "mapped";
@@ -804,7 +819,9 @@ pub const HELP_DESC_DELETE: &str = "delete";
 pub const HELP_DESC_LUA_COPY: &str = "copy into ~/.config/cargopit";
 pub const HELP_DESC_TACH_XML: &str = "generate XML";
 pub const HELP_DESC_CAR: &str = "car";
-pub const HELP_DESC_TELEMETRY: &str = "live SIMAPI sample";
+pub const HELP_DESC_TELEMETRY_PAUSE: &str = "pause/resume";
+pub const HELP_DESC_SHAKER_HISTORY: &str = "shaker";
+pub const HELP_DESC_SHAKER_SELECT: &str = "stream";
 pub const HELP_DESC_TELEMETRY_SOURCE: &str = "telemetry source";
 pub const HELP_DESC_RAW: &str = "Read-only view of the last on-disk file.";
 pub const HELP_DESC_ADD_PROFILE: &str = "add empty profile";
@@ -834,10 +851,10 @@ pub const HELP_RIG_TUNE: &[HelpBinding] = &[
     help_key(HOTKEY_ESC, HELP_DESC_BACK),
 ];
 pub const HELP_TELEMETRY: &[HelpBinding] = &[
-    help_note(HELP_DESC_TELEMETRY),
-    help_key(HOTKEY_PROFILE_CYCLE, HELP_DESC_PROFILE),
+    help_key(HOTKEY_SPACE, HELP_DESC_TELEMETRY_PAUSE),
+    help_key(HOTKEY_SAVE, HELP_DESC_SHAKER_HISTORY),
+    help_key(HOTKEY_CYCLE, HELP_DESC_SHAKER_SELECT),
     help_key(HOTKEY_ESC, HELP_DESC_BACK),
-    help_key(HOTKEY_QUIT, HELP_DESC_QUIT),
 ];
 pub const HELP_SETTINGS: &[HelpBinding] = &[
     help_keys(HOTKEY_MOVE),
@@ -962,6 +979,7 @@ pub const LAYOUT_DASHBOARD_SPLIT_LEFT: u16 = 55;
 pub const LAYOUT_DASHBOARD_SPLIT_RIGHT: u16 = 45;
 pub const LAYOUT_TELEMETRY_SPLIT_LEFT: u16 = 50;
 pub const LAYOUT_TELEMETRY_SPLIT_RIGHT: u16 = 50;
+pub const LAYOUT_TELEMETRY_SUMMARY_HEIGHT: u16 = 11;
 pub const LAYOUT_FORM_DIAGRAM_WIDTH: u16 = 34;
 pub const LAYOUT_FORM_LIST_MIN: u16 = LIST_HIGHLIGHT_WIDTH
     + FIELD_LABEL_WIDTH as u16

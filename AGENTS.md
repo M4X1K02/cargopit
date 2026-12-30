@@ -47,7 +47,8 @@ Follow these on every change:
 | Path | Role |
 | --- | --- |
 | `crates/cargopit/` | Host runtime: CLI, play/test loop, scheduler (`cargopit` binary) |
-| `crates/cargopit-devices/` | USB, serial, sound, haptic, Lua, and transport backends |
+| `crates/cargopit-devices/` | USB, serial, sound, haptic types, Lua, and transport backends |
+| `crates/cargopit-haptics/` | Bass shaker feature: effect detectors, offline replay, live mixing, profiles, import |
 | `crates/cargopit-config/` | Config parser/writer, names, paths, tach XML |
 | `crates/simapi-sys/` | Bindgen + `cc` build of the simapi mapper submodule |
 | `crates/parity/` | Device golden scenarios and capture comparison |
@@ -126,6 +127,7 @@ Logs: `~/.cache/cargopit/*.log`. A running `cargopit play` answers `status`, `re
 
 - Prefer existing enums (`DeviceType`, `DeviceSubType`, `ProgramAction`, `VibrationEffectType`, …) over new stringly-typed switches.
 - New USB/serial devices go under `crates/cargopit-devices/`; their config names go in `crates/cargopit-config/src/names.rs` (parse and save both read them, and `tui/tests/config_names.rs` checks the TUI against them). Sample Arduino sketches stay in `src/arduino/`.
+- Bass shaker effect detectors, replay/live mixing, profiles and import live under `crates/cargopit-haptics/`; the host runtime keeps the legacy renderer, paired-render comparison and shaker trace glue (`crates/cargopit/src/haptics_legacy.rs`, `haptics_pair.rs`, `shaker_trace.rs`) because they need the scheduler, sound host and control IPC.
 - Keep `LICENSE.rst` intact (GPL-3.0-or-later). Packaging copyright inventory: `tools/distro/debian/dpkg/copyright`.
 - Do not commit build artifacts (`/build`, `*.flatpak`, `flatpak/repo/`).
 - Public usage documentation for sims, bridges, and devices lives at spacefreak18.github.io/simapi, not in this tree. Keep README / HOW-TO-USE pointers accurate; do not duplicate that site here.

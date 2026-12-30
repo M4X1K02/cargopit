@@ -7,7 +7,7 @@ use std::path::Path;
 
 pub const SOCKET_NAME: &str = cargopit_config::keys::CONTROL_SOCKET_NAME;
 const SOCKET_MODE: u32 = 0o600;
-pub const RUNTIME_DIR_ENV: &str = "XDG_RUNTIME_DIR";
+pub const RUNTIME_DIR_ENV: &str = cargopit_config::keys::ENV_XDG_RUNTIME_DIR;
 pub const PATH_MAX: usize = 108;
 pub const CMD_STATUS: &str = cargopit_config::keys::CONTROL_CMD_STATUS;
 pub const CMD_RELOAD: &str = cargopit_config::keys::CONTROL_CMD_RELOAD;

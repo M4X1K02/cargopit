@@ -12,6 +12,7 @@ pub const ENV_XDG_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
 pub const ENV_XDG_CACHE_HOME: &str = "XDG_CACHE_HOME";
 pub const ENV_XDG_DATA_HOME: &str = "XDG_DATA_HOME";
 pub const ENV_XDG_STATE_HOME: &str = "XDG_STATE_HOME";
+pub const ENV_XDG_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
 pub const ENV_HOME: &str = "HOME";
 pub const ENV_PATH: &str = "PATH";
 pub const XDG_CONFIG_FALLBACK: &str = ".config";
