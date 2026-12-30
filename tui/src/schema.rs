@@ -118,6 +118,20 @@ impl FieldId {
         }
     }
 
+    pub fn label_for(self, class: DeviceClass) -> &'static str {
+        if self != FieldId::Devid || class != DeviceClass::Sound {
+            return self.label();
+        }
+        consts::LABEL_OUTPUT_DEVICE
+    }
+
+    pub fn help_for(self, class: DeviceClass) -> &'static str {
+        if self != FieldId::Devid || class != DeviceClass::Sound {
+            return self.help();
+        }
+        consts::HELP_OUTPUT_DEVICE
+    }
+
     pub fn config_key(self) -> Option<&'static str> {
         match self {
             FieldId::Class => Some(consts::KEY_DEVICE),
@@ -160,6 +174,22 @@ const COMMON: &[FieldId] = &[
     FieldId::Enabled,
     FieldId::Fps,
 ];
+pub const SOUND_TUNE_ORDER: &[FieldId] = &[
+    FieldId::Devid,
+    FieldId::Pan,
+    FieldId::Volume,
+    FieldId::Effect,
+    FieldId::Tyre,
+    FieldId::Frequency,
+    FieldId::FrequencyMax,
+    FieldId::Amplitude,
+    FieldId::AmplitudeMax,
+    FieldId::Threshold,
+    FieldId::Duration,
+    FieldId::Modulation,
+    FieldId::Fps,
+];
+pub const HOST_TUNE_TAIL: &[FieldId] = &[FieldId::Fps];
 const HAPTIC_BLOCK: &[FieldId] = &[
     FieldId::Effect,
     FieldId::Modulation,
@@ -942,6 +972,12 @@ mod tests {
                 "label {:?} is wider than FIELD_LABEL_WIDTH",
                 field
             );
+            assert!(
+                field.label_for(DeviceClass::Sound).len() <= consts::FIELD_LABEL_WIDTH,
+                "sound label {:?} is wider than FIELD_LABEL_WIDTH",
+                field
+            );
+            assert!(!field.help_for(DeviceClass::Sound).is_empty());
         }
     }
 

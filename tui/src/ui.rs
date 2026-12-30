@@ -7,6 +7,7 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use crate::app::{tune_fields, App, ConfirmKind, RigFocus, Screen, SettingsSub};
+use crate::checklist::{self, ChecklistRow};
 use crate::config::DeviceEntry;
 use crate::consts;
 use crate::diagnostics::{devices_healthy, health_score, Diagnostics, HealthScore};
@@ -46,7 +47,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .split(size);
     draw_header(frame, chunks[0], app, diag);
     match &app.screen {
-        Screen::Rig => draw_rig(frame, chunks[1], app),
+        Screen::Rig => draw_rig(frame, chunks[1], app, diag),
         Screen::Settings => draw_settings(frame, chunks[1], app),
         Screen::Telemetry => draw_telemetry(frame, chunks[1], app),
         Screen::Logs => draw_logs(frame, chunks[1], app),
@@ -543,9 +544,9 @@ fn profile_scoped_title(base: &str, app: &App) -> Line<'static> {
     ])
 }
 
-fn draw_rig(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_rig(frame: &mut Frame, area: Rect, app: &App, diag: &Diagnostics) {
     if !app.rig_wide() {
-        draw_rig_list(frame, area, app);
+        draw_rig_home(frame, area, app, diag);
         return;
     }
     let cols = Layout::default()
@@ -555,8 +556,55 @@ fn draw_rig(frame: &mut Frame, area: Rect, app: &App) {
             Constraint::Length(consts::LAYOUT_RIG_SIDE_WIDTH),
         ])
         .split(area);
-    draw_rig_list(frame, cols[0], app);
+    draw_rig_home(frame, cols[0], app, diag);
     draw_rig_side(frame, cols[1], app);
+}
+
+fn draw_rig_home(frame: &mut Frame, area: Rect, app: &App, diag: &Diagnostics) {
+    let rows = checklist::rows(app, diag);
+    let check_height = checklist_height(rows.len(), area.height);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(1), Constraint::Length(check_height)])
+        .split(area);
+    draw_rig_list(frame, chunks[0], app);
+    draw_rig_checklist(frame, chunks[1], rows);
+}
+
+fn checklist_height(row_count: usize, area_height: u16) -> u16 {
+    let wanted = (row_count as u16).saturating_add(consts::LAYOUT_BORDER_LINES);
+    let room = area_height.saturating_sub(consts::LAYOUT_RIG_LIST_MIN_HEIGHT);
+    wanted.min(room).min(area_height)
+}
+
+fn draw_rig_checklist(frame: &mut Frame, area: Rect, rows: Vec<ChecklistRow>) {
+    let lines: Vec<Line> = rows.into_iter().map(checklist_line).collect();
+    frame.render_widget(
+        Paragraph::new(lines).block(theme::panel(consts::TITLE_CHECKLIST)),
+        area,
+    );
+}
+
+fn checklist_line(row: ChecklistRow) -> Line<'static> {
+    let mark = if row.ok {
+        consts::CHECK_MARK_OK
+    } else {
+        consts::CHECK_MARK_WAIT
+    };
+    let style = if row.ok {
+        theme::style_ok()
+    } else {
+        theme::style_warn()
+    };
+    Line::from(vec![
+        Span::styled(format!("{mark} "), style),
+        Span::styled(
+            format!("{:<width$}", row.label, width = consts::CHECK_LABEL_WIDTH),
+            theme::style_title(),
+        ),
+        Span::raw(consts::CHECK_ROW_SEP),
+        Span::styled(row.detail, theme::style_muted()),
+    ])
 }
 
 fn draw_rig_list(frame: &mut Frame, area: Rect, app: &App) {
@@ -622,7 +670,7 @@ fn rig_row_detail(device: &DeviceEntry, presence: &str) -> Vec<Span<'static>> {
                 diagrams::presence_style(presence),
             ),
             Span::styled(
-                format!("{}{}", consts::RIG_HEADER_GAP, device.identity()),
+                format!("{}{}", consts::RIG_HEADER_GAP, missing_target(device)),
                 theme::style_muted(),
             ),
         ];
@@ -634,6 +682,21 @@ fn rig_row_detail(device: &DeviceEntry, presence: &str) -> Vec<Span<'static>> {
     let mut spans = vec![Span::raw(consts::TAB_PAD)];
     spans.extend(first.spans.iter().cloned());
     spans
+}
+
+fn missing_target(device: &DeviceEntry) -> String {
+    if device.class() == schema::DeviceClass::Serial {
+        return device
+            .get_str(consts::KEY_DEVPATH)
+            .or_else(|| device.get_str(consts::KEY_DEVID))
+            .unwrap_or("")
+            .to_string();
+    }
+    device
+        .get_str(consts::KEY_DEVID)
+        .or_else(|| device.get_str(consts::KEY_DEVPATH))
+        .unwrap_or("")
+        .to_string()
 }
 
 fn device_presence(app: &App, device: &DeviceEntry) -> &'static str {
@@ -992,7 +1055,10 @@ fn selected_form_field(app: &App, tune: bool) -> Option<FieldId> {
 
 fn draw_field_help(frame: &mut Frame, area: Rect, app: &App, tune: bool) {
     let (title, text) = match selected_form_field(app, tune) {
-        Some(field) => (field.label(), field_help_text(app, field)),
+        Some(field) => (
+            field.label_for(app.form.device.class()),
+            field_help_text(app, field),
+        ),
         None => (consts::TITLE_ABOUT, consts::DIAGRAM_NO_DEVICE.to_string()),
     };
     draw_about_panel(frame, area, title, &text);
@@ -1000,7 +1066,7 @@ fn draw_field_help(frame: &mut Frame, area: Rect, app: &App, tune: bool) {
 
 /// Identity cells are too narrow for a full sink label, so the help panel repeats it.
 fn field_help_text(app: &App, field: FieldId) -> String {
-    let help = field.help();
+    let help = field.help_for(app.form.device.class());
     let value = schema::display_value(&app.form.device, field);
     match identity_choice_label(app, field, &value) {
         Some(label) => format!("{help}\n{label}"),
@@ -1096,7 +1162,7 @@ fn field_table_row(
     pan_focused: bool,
 ) -> Row<'static> {
     Row::new([
-        Cell::from(field.label().to_string()),
+        Cell::from(field.label_for(device.class()).to_string()),
         Cell::from(value.to_string()),
         Cell::from(field_widget(field, device, output_slot, pan_focused)),
     ])
@@ -1205,7 +1271,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, kind: &ConfirmKind) {
 
 fn draw_confirm_background(frame: &mut Frame, area: Rect, app: &App, _diag: &Diagnostics) {
     match &app.previous {
-        Screen::Rig => draw_rig(frame, area, app),
+        Screen::Rig => draw_rig(frame, area, app, _diag),
         Screen::Settings => draw_settings(frame, area, app),
         Screen::Telemetry => draw_telemetry(frame, area, app),
         Screen::Logs => draw_logs(frame, area, app),
@@ -1215,7 +1281,7 @@ fn draw_confirm_background(frame: &mut Frame, area: Rect, app: &App, _diag: &Dia
         Screen::TemplatePicker => draw_templates(frame, area, app),
         Screen::SettingsSub(sub) => draw_settings_sub(frame, area, app, *sub),
         Screen::SeatSweep => draw_seat_sweep(frame, area, app),
-        Screen::Confirm(_) => draw_rig(frame, area, app),
+        Screen::Confirm(_) => draw_rig(frame, area, app, _diag),
     }
 }
 
@@ -1880,6 +1946,8 @@ mod tests {
             assert!(phase_visible, "{dump}");
             assert!(dump.contains(consts::LABEL_PROFILE), "{dump}");
             assert!(dump.contains(consts::TITLE_RIG_SHARED), "{dump}");
+            assert!(dump.contains(consts::TITLE_CHECKLIST), "{dump}");
+            assert!(dump.contains(consts::CHECK_SIMD), "{dump}");
         });
     }
 
@@ -1892,10 +1960,12 @@ mod tests {
                 |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
             app.handle_key(key(consts::KEY_ENTER)).unwrap();
             assert_eq!(app.rig_focus, RigFocus::Tune);
-            let before = app.form.device.get_i64(consts::KEY_FPS);
+            app.handle_key(key(consts::KEY_DOWN)).unwrap();
+            app.handle_key(key(consts::KEY_DOWN)).unwrap();
+            let before = app.form.device.get_i64(consts::KEY_STREAM_VOLUME);
             app.handle_key(key(consts::KEY_LOGS)).unwrap();
             assert!(matches!(app.screen, Screen::Rig));
-            assert_ne!(app.form.device.get_i64(consts::KEY_FPS), before);
+            assert_ne!(app.form.device.get_i64(consts::KEY_STREAM_VOLUME), before);
         });
     }
 
@@ -1974,6 +2044,8 @@ mod tests {
         let keys: Vec<_> = consts::HELP_RIG.iter().map(|item| item.keys).collect();
         assert!(keys.contains(&consts::HOTKEY_PLAY_SESSION));
         assert!(keys.contains(&consts::HOTKEY_SETUP));
+        assert!(keys.contains(&consts::HOTKEY_COPY_BRIDGE));
+        assert!(keys.contains(&consts::HOTKEY_OPEN_COMPANION));
         assert!(keys.contains(&consts::HOTKEY_QUIT));
     }
 
@@ -2466,6 +2538,122 @@ mod tests {
                 !dump.contains(consts::DIAGRAM_TITLE_PREVIEW),
                 "tune screen has no preview panel:\n{dump}"
             );
+        });
+    }
+
+    #[test]
+    fn sound_tune_cycles_the_output_device() {
+        with_app(|app| {
+            let mut device = crate::config::DeviceEntry::new();
+            schema::apply_defaults(&mut device, schema::DeviceClass::Sound, consts::TYPE_HAPTIC);
+            device.set_str(consts::KEY_DEVID, "sink-a");
+            app.discovery.pulse_sinks = vec![
+                crate::hardware::HardwareChoice {
+                    value: "sink-a".into(),
+                    label: "Sink A".into(),
+                },
+                crate::hardware::HardwareChoice {
+                    value: "sink-b".into(),
+                    label: "Sink B".into(),
+                },
+            ];
+            app.form = crate::form::DeviceForm::new(device, false);
+            app.screen = Screen::DeviceTune;
+            app.tune_index = 0;
+            let dump = render_dump_size(app, 120, 28);
+            assert!(dump.contains(consts::LABEL_OUTPUT_DEVICE), "{dump}");
+            assert!(dump.contains("Sink A"), "{dump}");
+
+            let key =
+                |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+            app.handle_key(key(consts::KEY_RIGHT)).unwrap();
+            assert_eq!(app.form.device.get_str(consts::KEY_DEVID), Some("sink-b"));
+        });
+    }
+
+    #[test]
+    fn sound_tune_starts_with_output_channel_and_volume() {
+        with_app(|app| {
+            let mut device = crate::config::DeviceEntry::new();
+            schema::apply_defaults(&mut device, schema::DeviceClass::Sound, consts::TYPE_HAPTIC);
+            app.form = crate::form::DeviceForm::new(device, false);
+            let fields = tune_fields(&app.form);
+            assert_eq!(fields.first().copied(), Some(FieldId::Devid), "{fields:?}");
+            assert_eq!(fields.get(1).copied(), Some(FieldId::Pan), "{fields:?}");
+            assert_eq!(fields.get(2).copied(), Some(FieldId::Volume), "{fields:?}");
+            assert_eq!(fields.get(3).copied(), Some(FieldId::Effect), "{fields:?}");
+            assert_eq!(fields.last().copied(), Some(FieldId::Fps), "{fields:?}");
+        });
+    }
+
+    #[test]
+    fn host_tune_keeps_fps_secondary() {
+        with_app(|app| {
+            let mut device = crate::config::DeviceEntry::new();
+            schema::apply_defaults(&mut device, schema::DeviceClass::Usb, consts::TYPE_HAPTIC);
+            app.form = crate::form::DeviceForm::new(device, false);
+            let fields = tune_fields(&app.form);
+            assert_eq!(fields.last().copied(), Some(FieldId::Fps), "{fields:?}");
+            assert_ne!(fields.first().copied(), Some(FieldId::Fps), "{fields:?}");
+        });
+    }
+
+    #[test]
+    fn missing_device_row_names_the_sink() {
+        with_app(|app| {
+            let mut device = DeviceEntry::new();
+            schema::apply_defaults(&mut device, schema::DeviceClass::Sound, consts::TYPE_HAPTIC);
+            device.set_str(consts::KEY_DEVID, "missing-sink");
+            if let Some(profile) = app.current_profile_mut() {
+                profile.devices = vec![device];
+            }
+            app.discovery.pulse_sinks.clear();
+            let dump = render_dump_size(app, 120, 28);
+            assert!(dump.contains(consts::PRESENCE_MISSING), "{dump}");
+            assert!(dump.contains("missing-sink"), "{dump}");
+        });
+    }
+
+    #[test]
+    fn missing_serial_row_names_the_port() {
+        with_app(|app| {
+            let mut device = DeviceEntry::new();
+            schema::apply_defaults(
+                &mut device,
+                schema::DeviceClass::Serial,
+                consts::TYPE_SHIFT_LIGHTS,
+            );
+            device.set_str(consts::KEY_DEVID, "serial-id");
+            device.set_str(consts::KEY_DEVPATH, "/dev/ttyACM-missing");
+            if let Some(profile) = app.current_profile_mut() {
+                profile.devices = vec![device];
+            }
+            app.discovery.serial_ports.clear();
+            let dump = render_dump_size(app, 120, 28);
+            assert!(dump.contains("/dev/ttyACM-missing"), "{dump}");
+            assert!(!dump.contains("serial-id"), "{dump}");
+        });
+    }
+
+    #[test]
+    fn rig_bridge_key_reports_the_steam_option() {
+        with_app(|app| {
+            let key =
+                |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+            app.handle_key(key(consts::KEY_COPY_BRIDGE)).unwrap();
+            assert!(matches!(app.screen, Screen::Rig));
+            assert!(!app.message.is_empty(), "{}", app.message);
+        });
+    }
+
+    #[test]
+    fn rig_companion_key_stays_on_rig_without_a_wheel() {
+        with_app(|app| {
+            let key =
+                |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+            app.handle_key(key(consts::KEY_OPEN_COMPANION)).unwrap();
+            assert!(matches!(app.screen, Screen::Rig));
+            assert_eq!(app.message, consts::MSG_NO_COMPANION);
         });
     }
 

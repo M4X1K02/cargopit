@@ -4,6 +4,9 @@
 
 ### Added
 
+- README, AGENTS.md, and `docs/rig-session-plan.md` record Cargopit's scope as the telemetry-to-device gateway and session front door, with companion tools kept outside the tree.
+- The Rig board shows a session checklist for simd, play, live SIMAPI, devices, sinks, groups, udev, and, when needed, the bridge EXE and Boxflat or Oversteer. `b` copies the Steam bridge launch option. `w` opens Boxflat or Oversteer when that wheel is configured.
+- Sound Tune starts with the output device, channel, volume, and effect controls. FPS stays at the end of the list.
 - Sound streams carry `node.name = cargopit.<Effect>[.<Tyre>]` plus
   `cargopit.effect` / `cargopit.tyre` properties, so Easy Effects, Carla,
   PipeWire filter-chain, or WirePlumber rules can pick them up.
