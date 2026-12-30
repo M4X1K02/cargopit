@@ -50,6 +50,9 @@ const JUMP_CONTAINER: &str = "JumpContainer";
 const GEAR_GRINDING_CONTAINER: &str = "GearGrindingContainer";
 const GEAR_MISSED_CONTAINER: &str = "GearMissedContainer";
 const WHEELS_RUMBLE_CONTAINER: &str = "WheelsRumbleContainer";
+const LATERAL_G_CONTAINER: &str = "LateralGforceContainer";
+const ACCELERATION_G_CONTAINER: &str = "AccelerationGforceContainer";
+const DECELERATION_G_CONTAINER: &str = "DecelerationGforceContainer";
 const GROUP_CONTAINER: &str = "GroupContainer";
 const TONE_OUTPUT: &str = "ToneOutput";
 const FREQUENCY_BASED_ON_PRE_FILTER: &str = "FrequencyBasedOnPreFilter";
@@ -73,6 +76,9 @@ const CANDIDATE_EFFECTS: &[(&str, Effect)] = &[
     (GEAR_GRINDING_CONTAINER, Effect::GearGrinding),
     (GEAR_MISSED_CONTAINER, Effect::MissedGear),
     (WHEELS_RUMBLE_CONTAINER, Effect::WheelRumble),
+    (LATERAL_G_CONTAINER, Effect::LateralG),
+    (ACCELERATION_G_CONTAINER, Effect::LongitudinalG),
+    (DECELERATION_G_CONTAINER, Effect::LongitudinalG),
 ];
 const GEAR_MODE: &str = "GearMode";
 const GEAR_DISENGAGE: u64 = 0;
@@ -467,11 +473,43 @@ fn make_candidate(
     let mut shaping = serde_json::Map::new();
     let mut gear_mode = None;
     let mut speed_band = None;
+    // Two containers may target the same effect (acceleration and
+    // deceleration G-force both convert to longitudinal_g). When that
+    // happens neither instance is converted, mirroring the per-type
+    // duplicate rule.
+    let mut claimed: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for &(source, effect) in CANDIDATE_EFFECTS {
+        let target = serde_json::to_value(effect)
+            .map_err(io::Error::other)?
+            .as_str()
+            .ok_or_else(|| io::Error::other("invalid effect name"))?
+            .to_owned();
+        let present = entries
+            .iter()
+            .any(|entry| entry.value.get(CONTAINER_TYPE).and_then(Value::as_str) == Some(source));
+        if present {
+            claimed.entry(target).or_default().push(source);
+        }
+    }
+    let mut collided: BTreeSet<String> = BTreeSet::new();
+    for (target, sources) in &claimed {
+        if sources.len() > 1 {
+            let message = format!(
+                "containers {} all target {target}; no instance converted",
+                sources.join(" and ")
+            );
+            diagnostic(report, format!("$.{EFFECTS}"), &message);
+            collided.insert(target.clone());
+        }
+    }
     for &(source, effect) in CANDIDATE_EFFECTS {
         let encoded = serde_json::to_value(effect).map_err(io::Error::other)?;
         let target = encoded
             .as_str()
             .ok_or_else(|| io::Error::other("invalid effect name"))?;
+        if collided.contains(target) {
+            continue;
+        }
         if let Some((effect, group, shape)) = candidate_effect(report, &entries, source, target) {
             effects.push(effect);
             if let Some(group) = group {
@@ -999,6 +1037,51 @@ mod tests {
         assert_eq!(effects[3]["mute"], true);
         assert_eq!(effects[4]["mute"], true);
         assert_eq!(report.candidate_settings["routes"], json!([]));
+    }
+
+    #[test]
+    fn converts_gforce_containers_and_reports_target_collisions() {
+        // Each G-force container converts on its own.
+        for (container, expected) in [
+            ("LateralGforceContainer", "lateral_g"),
+            ("AccelerationGforceContainer", "longitudinal_g"),
+            ("DecelerationGforceContainer", "longitudinal_g"),
+        ] {
+            let input = json!({"EffectsContainers":[
+                {"ContainerType":container,"Gain":70,"IsEnabled":true,"IsMuted":false}
+            ]});
+            let report = inspect_profile(input, &BTreeMap::new()).unwrap();
+            assert_eq!(
+                report.candidate_settings["effects"],
+                json!([{"effect":expected,"gain":0.7,"mute":false}]),
+                "{container}"
+            );
+        }
+        // Distinct targets convert together.
+        let input = json!({"EffectsContainers":[
+            {"ContainerType":"LateralGforceContainer","Gain":70,"IsEnabled":true,"IsMuted":false},
+            {"ContainerType":"AccelerationGforceContainer","Gain":70,"IsEnabled":true,"IsMuted":false}
+        ]});
+        let report = inspect_profile(input, &BTreeMap::new()).unwrap();
+        let names: Vec<&str> = report.candidate_settings["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|effect| effect["effect"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["lateral_g", "longitudinal_g"]);
+        // Acceleration and deceleration both target longitudinal_g: neither converts.
+        let input = json!({"EffectsContainers":[
+            {"ContainerType":"AccelerationGforceContainer","Gain":70,"IsEnabled":true,"IsMuted":false},
+            {"ContainerType":"DecelerationGforceContainer","Gain":70,"IsEnabled":true,"IsMuted":false}
+        ]});
+        let report = inspect_profile(input, &BTreeMap::new()).unwrap();
+        assert_eq!(report.candidate_settings["effects"], json!([]));
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|entry| entry.message.contains("longitudinal_g")
+                && entry.message.contains("no instance converted")));
     }
 
     #[test]
