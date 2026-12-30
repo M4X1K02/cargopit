@@ -17,6 +17,9 @@ use crate::shaker_missed_gear::{
     missed_gear, MissedGearInput, MissedGearOutput, MissedGearSettings,
 };
 use crate::shaker_speed::{speed, SpeedOutput, SpeedSettings};
+use crate::shaker_speed_curving::{
+    SpeedCurving, SpeedCurvingInput, SpeedCurvingOutput, SpeedCurvingSettings,
+};
 use crate::shaker_touchdown::{Touchdown, TouchdownOutput, TouchdownSettings};
 use crate::shaker_traction_control::{TractionControl, TractionControlOutput};
 use crate::shaker_traction_loss::{traction_loss, TractionLossInput, TractionLossOutput};
@@ -60,7 +63,7 @@ const WAV_MASK_QUAD: u32 = 0x0033;
 const WAV_MASK_SURROUND_51: u32 = 0x003f;
 const WAV_MASK_SURROUND_71: u32 = 0x063f;
 const PCM_MAX: f32 = i16::MAX as f32;
-const EFFECT_COUNT: usize = 20;
+const EFFECT_COUNT: usize = 21;
 const LOCATION_COUNT: usize = WHEEL_COUNT + 5;
 const ALL_LOCATION: usize = 0;
 const CORNER_OFFSET: usize = 1;
@@ -88,6 +91,7 @@ const JUMP_INDEX: usize = 16;
 const GEAR_GRINDING_INDEX: usize = 17;
 const MISSED_GEAR_INDEX: usize = 18;
 const WHEEL_RUMBLE_INDEX: usize = 19;
+const SPEED_CURVING_INDEX: usize = 20;
 const MAX_GEAR_DEBOUNCE_MS: u64 = 60_000;
 const DEFAULT_SEED: u64 = 1;
 const SUSPENSION_CALIBRATED_MAX: f64 = 8.0;
@@ -129,6 +133,8 @@ pub struct Replay {
     pub missed_gear: ReplayMissedGear,
     #[serde(default)]
     pub wheel_rumble: ReplayWheelRumble,
+    #[serde(default)]
+    pub speed_curving: ReplaySpeedCurving,
     #[serde(default = "default_seed")]
     pub seed: u64,
     #[serde(default = "default_channels")]
@@ -176,6 +182,7 @@ pub struct ReplayShaping {
     pub gear_grinding: ReplayShape,
     pub missed_gear: ReplayShape,
     pub wheel_rumble: ReplayShape,
+    pub speed_curving: ReplayShape,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -421,6 +428,47 @@ impl From<ReplayWheelRumble> for WheelRumbleSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReplaySpeedCurving {
+    pub low_speed: f64,
+    pub high_speed: f64,
+    pub auto_max_speed: bool,
+    pub max_speed_percent: f64,
+    pub only_in_turns: bool,
+    pub curvature: f64,
+    pub frequency_hz: f64,
+}
+
+impl Default for ReplaySpeedCurving {
+    fn default() -> Self {
+        let settings = SpeedCurvingSettings::default();
+        Self {
+            low_speed: settings.low_speed,
+            high_speed: settings.high_speed,
+            auto_max_speed: settings.auto_max_speed,
+            max_speed_percent: settings.max_speed_percent,
+            only_in_turns: settings.only_in_turns,
+            curvature: settings.curvature,
+            frequency_hz: settings.frequency_hz,
+        }
+    }
+}
+
+impl From<ReplaySpeedCurving> for SpeedCurvingSettings {
+    fn from(value: ReplaySpeedCurving) -> Self {
+        Self {
+            low_speed: value.low_speed,
+            high_speed: value.high_speed,
+            auto_max_speed: value.auto_max_speed,
+            max_speed_percent: value.max_speed_percent,
+            only_in_turns: value.only_in_turns,
+            curvature: value.curvature,
+            frequency_hz: value.frequency_hz,
+        }
+    }
+}
+
 impl ReplayShaping {
     fn compile(&self) -> Result<ReferenceShapes, &'static str> {
         Ok(ReferenceShapes {
@@ -522,6 +570,7 @@ pub enum Effect {
     GearGrinding,
     MissedGear,
     WheelRumble,
+    SpeedCurving,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -610,6 +659,7 @@ impl Effect {
             Self::GearGrinding => GEAR_GRINDING_INDEX,
             Self::MissedGear => MISSED_GEAR_INDEX,
             Self::WheelRumble => WHEEL_RUMBLE_INDEX,
+            Self::SpeedCurving => SPEED_CURVING_INDEX,
         }
     }
 }
@@ -647,7 +697,10 @@ impl Location {
     fn supports(self, effect: Effect) -> bool {
         match self {
             Self::All => true,
-            Self::Left | Self::Right => matches!(effect, Effect::TractionLoss | Effect::LateralG),
+            Self::Left | Self::Right => matches!(
+                effect,
+                Effect::TractionLoss | Effect::LateralG | Effect::SpeedCurving
+            ),
             Self::Front | Self::Rear => matches!(effect, Effect::LongitudinalG | Effect::Jump),
             Self::FrontLeft | Self::FrontRight | Self::RearLeft | Self::RearRight => matches!(
                 effect,
@@ -738,6 +791,8 @@ pub struct Frame {
     pub lateral_g: Option<f64>,
     /// Signed longitudinal acceleration in g; positive is routed to the front.
     pub longitudinal_g: Option<f64>,
+    /// Signed yaw rate in degrees per second; speed curving requires it.
+    pub yaw_rate: Option<f64>,
     /// Airborne pitch rate; wing load requires it together with roll rate.
     pub pitch_rate: Option<f64>,
     /// Airborne roll rate; wing load requires it together with pitch rate.
@@ -833,6 +888,9 @@ impl Replay {
         if !WheelRumbleSettings::from(self.wheel_rumble).valid() {
             return Err("wheel_rumble requires positive finite max_effect_speed, nonnegative finite ramp_down_delay, ramp_down_to and localization in 0..=100, and frequency in (0, 20000]");
         }
+        if !SpeedCurvingSettings::from(self.speed_curving).valid() {
+            return Err("speed_curving requires finite low_speed and high_speed >= 0, max_speed_percent and curvature in 0..=100, and frequency in (0, 20000]");
+        }
         if wav_layout(self.channels).is_none() {
             return Err("channels must be 1, 2, 4, 6, or 8");
         }
@@ -861,6 +919,7 @@ impl Replay {
         self.shaping.gear_grinding.compile()?;
         self.shaping.missed_gear.compile()?;
         self.shaping.wheel_rumble.compile()?;
+        self.shaping.speed_curving.compile()?;
         if self.routes.as_ref().is_some_and(|routes| {
             routes.iter().any(|route| {
                 route.channel >= self.channels
@@ -1168,6 +1227,11 @@ pub fn render_with_trace(
         .wheel_rumble
         .compile()
         .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+    let speed_curving_shape = replay
+        .shaping
+        .speed_curving
+        .compile()
+        .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
     let mut bus = replay
         .compile_bus()
         .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
@@ -1187,6 +1251,7 @@ pub fn render_with_trace(
     let mut touchdown = Touchdown::default();
     let mut jump = Jump::default();
     let mut wheel_rumble = WheelRumble::default();
+    let mut speed_curving = SpeedCurving::default();
     let mut index = 0;
     let mut time = 0;
     let mut peaks = vec![0.0_f32; usize::from(replay.channels)];
@@ -1332,6 +1397,20 @@ pub fn render_with_trace(
         } else {
             wheel_rumble.advance(now, fresh, replay.wheel_rumble.into(), wheel_rumble_shape)
         };
+        let speed_curving_output = if time == source.time_ms {
+            speed_curving.update(
+                now,
+                SpeedCurvingInput {
+                    speed_kmh: source.speed_kmh.filter(|_| fresh).map(f64::from),
+                    yaw_rate: source.yaw_rate.filter(|_| fresh),
+                },
+                fresh,
+                replay.speed_curving.into(),
+                speed_curving_shape,
+            )
+        } else {
+            speed_curving.advance(now, fresh)
+        };
         let extras = ExtraOutputs {
             traction: &traction,
             tc: &tc_output,
@@ -1345,6 +1424,7 @@ pub fn render_with_trace(
             gear_grinding: &gear_grinding_output,
             missed_gear: &missed_gear_output,
             wheel_rumble: &wheel_rumble_output,
+            speed_curving: &speed_curving_output,
         };
         if let Some(writer) = trace.as_deref_mut() {
             write_trace(writer, replay, time, fresh, commands, &extras)?;
@@ -1370,6 +1450,7 @@ struct ExtraOutputs<'a> {
     gear_grinding: &'a GearGrindingOutput,
     missed_gear: &'a MissedGearOutput,
     wheel_rumble: &'a WheelRumbleOutput,
+    speed_curving: &'a SpeedCurvingOutput,
 }
 
 fn positioned_commands(
@@ -1416,6 +1497,11 @@ fn positioned_commands(
     for (index, corner) in extras.wheel_rumble.corners.iter().enumerate() {
         positioned[WHEEL_RUMBLE_INDEX][CORNER_OFFSET + index] = corner.command;
     }
+    // The reference Right instance negates the yaw rate; every other
+    // placement keeps the normal sign.
+    positioned[SPEED_CURVING_INDEX][ALL_LOCATION] = extras.speed_curving.aggregate.command;
+    positioned[SPEED_CURVING_INDEX][LEFT_LOCATION] = extras.speed_curving.aggregate.command;
+    positioned[SPEED_CURVING_INDEX][RIGHT_LOCATION] = extras.speed_curving.right.command;
     positioned
 }
 
@@ -1479,6 +1565,8 @@ struct TraceRecord<'a> {
     missed_gear: TraceEffect,
     wheel_rumble: TraceEffect,
     wheel_rumble_corners: [TraceEffect; WHEEL_COUNT],
+    speed_curving: TraceEffect,
+    speed_curving_right: TraceEffect,
     channels: u16,
     routes: &'a Option<Vec<Route>>,
     effects: &'a [EffectMix],
@@ -1596,6 +1684,14 @@ fn write_trace(
                 extras.wheel_rumble.corners[index].command,
             )
         }),
+        speed_curving: TraceEffect::new(
+            extras.speed_curving.aggregate.levels,
+            extras.speed_curving.aggregate.command,
+        ),
+        speed_curving_right: TraceEffect::new(
+            extras.speed_curving.right.levels,
+            extras.speed_curving.right.command,
+        ),
         channels: replay.channels,
         routes: &replay.routes,
         effects: &replay.effects,
@@ -2228,6 +2324,105 @@ mod tests {
         replay.routes = Some(vec![Route {
             effect: Effect::WheelRumble,
             location: Location::Left,
+            channel: 0,
+            gain: 1.0,
+            mute: false,
+            solo: false,
+        }]);
+        assert!(replay.validate().is_err());
+    }
+
+    fn speed_curving_records(replay: &Replay, wav: &mut Vec<u8>) -> Vec<serde_json::Value> {
+        let mut trace = Vec::new();
+        render_with_trace(replay, wav, None, Some(&mut trace)).unwrap();
+        std::str::from_utf8(&trace)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn speed_curving_reports_band_and_curvature_levels() {
+        let input = r#"{"end_ms":20,"channels":1,"routes":[{"effect":"speed_curving","channel":0}],"frames":[{"time_ms":0,"speed_kmh":50,"yaw_rate":0}],"speed_curving":{"low_speed":0,"high_speed":100,"auto_max_speed":false,"max_speed_percent":100,"only_in_turns":false,"curvature":50,"frequency_hz":55}}"#;
+        let replay: Replay = serde_json::from_str(input).unwrap();
+        let mut wav = Vec::new();
+        let records = speed_curving_records(&replay, &mut wav);
+        let at = |time| records.iter().find(|row| row["time_ms"] == time).unwrap();
+        // Band 50/100 with zero yaw keeps the plain band level.
+        assert_eq!(at(0)["speed_curving"]["raw"], 0.5);
+        assert_eq!(at(0)["speed_curving"]["frequency_hz"], 55.0);
+        assert!(wav[WAV_HEADER_LEN as usize..].iter().any(|byte| *byte != 0));
+    }
+
+    #[test]
+    fn speed_curving_right_location_inverts_yaw_response() {
+        let input = r#"{"end_ms":20,"channels":2,"routes":[{"effect":"speed_curving","location":"left","channel":0},{"effect":"speed_curving","location":"right","channel":1}],"frames":[{"time_ms":0,"speed_kmh":100,"yaw_rate":51}],"speed_curving":{"low_speed":0,"high_speed":100,"auto_max_speed":false,"max_speed_percent":100,"only_in_turns":false,"curvature":50,"frequency_hz":55}}"#;
+        let replay: Replay = serde_json::from_str(input).unwrap();
+        let mut wav = Vec::new();
+        let records = speed_curving_records(&replay, &mut wav);
+        let at = |time| records.iter().find(|row| row["time_ms"] == time).unwrap();
+        // Band 1 with yaw +51: the normal instance cancels (bias +1) while
+        // the right instance negates yaw and doubles (bias -1, clamped).
+        assert_eq!(at(0)["speed_curving"]["raw"], 0.0);
+        assert_eq!(at(0)["speed_curving_right"]["raw"], 1.0);
+        const BYTES_PER_STEREO_FRAME: usize = 4;
+        let (frames, remainder) =
+            wav[WAV_HEADER_LEN as usize..].as_chunks::<BYTES_PER_STEREO_FRAME>();
+        assert!(remainder.is_empty());
+        assert!(frames.iter().all(|frame| frame[..2] == [0, 0]));
+        assert!(frames.iter().any(|frame| frame[2..] != [0, 0]));
+    }
+
+    #[test]
+    fn speed_curving_missing_yaw_is_unavailable_and_silent() {
+        let input = r#"{"end_ms":20,"channels":1,"routes":[{"effect":"speed_curving","channel":0}],"frames":[{"time_ms":0,"speed_kmh":50}]}"#;
+        let replay: Replay = serde_json::from_str(input).unwrap();
+        let mut wav = Vec::new();
+        let mut trace = Vec::new();
+        let peaks = render_with_trace(&replay, &mut wav, None, Some(&mut trace)).unwrap();
+        assert_eq!(peaks[0], 0.0);
+        assert!(wav[WAV_HEADER_LEN as usize..].iter().all(|byte| *byte == 0));
+        let records: Vec<serde_json::Value> = std::str::from_utf8(&trace)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let at = |time| records.iter().find(|row| row["time_ms"] == time).unwrap();
+        assert!(at(0)["speed_curving"]["raw"].is_null());
+        assert!(at(0)["speed_curving_right"]["raw"].is_null());
+    }
+
+    #[test]
+    fn speed_curving_settings_and_locations_are_validated() {
+        let mut replay: Replay =
+            serde_json::from_str(r#"{"end_ms":10,"frames":[{"time_ms":0}]}"#).unwrap();
+        assert!(!Effect::DEFAULTS.contains(&Effect::SpeedCurving));
+        replay.speed_curving.frequency_hz = 0.0;
+        assert!(replay.validate().is_err());
+        replay.speed_curving.frequency_hz = 55.0;
+        replay.speed_curving.curvature = 101.0;
+        assert!(replay.validate().is_err());
+        replay.speed_curving.curvature = 50.0;
+        replay.speed_curving.max_speed_percent = -1.0;
+        assert!(replay.validate().is_err());
+        replay.speed_curving.max_speed_percent = 90.0;
+        replay.speed_curving.low_speed = -1.0;
+        assert!(replay.validate().is_err());
+        replay.speed_curving.low_speed = 5.0;
+        // Left and right are the reference placements; front is not.
+        replay.routes = Some(vec![Route {
+            effect: Effect::SpeedCurving,
+            location: Location::Left,
+            channel: 0,
+            gain: 1.0,
+            mute: false,
+            solo: false,
+        }]);
+        assert!(replay.validate().is_ok());
+        replay.routes = Some(vec![Route {
+            effect: Effect::SpeedCurving,
+            location: Location::Front,
             channel: 0,
             gain: 1.0,
             mute: false,

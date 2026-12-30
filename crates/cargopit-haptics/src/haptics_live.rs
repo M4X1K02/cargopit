@@ -55,6 +55,7 @@ impl HostCapabilities {
             roll: None,
             lateral_g: None,
             longitudinal_g: None,
+            yaw_rate: None,
             pitch_rate: None,
             roll_rate: None,
             ground_contacts: None,
@@ -94,6 +95,9 @@ pub struct LiveMix {
     wheel_rumble: WheelRumble,
     wheel_rumble_settings: WheelRumbleSettings,
     wheel_rumble_shape: LevelShape,
+    speed_curving: SpeedCurving,
+    speed_curving_settings: SpeedCurvingSettings,
+    speed_curving_shape: LevelShape,
     traction_shape: LevelShape,
     tc_shape: LevelShape,
     speed_shape: LevelShape,
@@ -133,6 +137,7 @@ impl LiveMix {
         let gear_grinding_shape = replay.shaping.gear_grinding.compile()?;
         let missed_gear_shape = replay.shaping.missed_gear.compile()?;
         let wheel_rumble_shape = replay.shaping.wheel_rumble.compile()?;
+        let speed_curving_shape = replay.shaping.speed_curving.compile()?;
         let gear_settings = GearSettings {
             mode: replay.gear_mode.into(),
             debounce: Duration::from_millis(replay.gear_debounce_ms),
@@ -166,6 +171,9 @@ impl LiveMix {
             wheel_rumble: WheelRumble::default(),
             wheel_rumble_settings: replay.wheel_rumble.into(),
             wheel_rumble_shape,
+            speed_curving: SpeedCurving::default(),
+            speed_curving_settings: replay.speed_curving.into(),
+            speed_curving_shape,
             traction_shape,
             tc_shape,
             speed_shape,
@@ -229,6 +237,7 @@ impl LiveMix {
             self.wheel_rumble_settings,
             self.wheel_rumble_shape,
         );
+        self.speed_curving.advance(time, false);
         self.frame = None;
         self.last_frame = None;
         self.last_time = None;
@@ -307,6 +316,16 @@ impl LiveMix {
             self.wheel_rumble_settings,
             self.wheel_rumble_shape,
         );
+        self.speed_curving.update(
+            time,
+            SpeedCurvingInput {
+                speed_kmh: frame.speed_kmh.map(f64::from),
+                yaw_rate: frame.yaw_rate,
+            },
+            true,
+            self.speed_curving_settings,
+            self.speed_curving_shape,
+        );
         self.frame = Some(frame);
         self.last_frame = Some(now);
         self.last_time = Some(now);
@@ -342,6 +361,7 @@ impl LiveMix {
             self.wheel_rumble_settings,
             self.wheel_rumble_shape,
         );
+        let speed_curving = self.speed_curving.advance(time, true);
         let wing_load = wing_load(
             frame.pitch_rate,
             frame.roll_rate,
@@ -401,6 +421,7 @@ impl LiveMix {
                 gear_grinding: &gear_grinding,
                 missed_gear: &missed_gear,
                 wheel_rumble: &wheel_rumble,
+                speed_curving: &speed_curving,
             },
         );
         self.active = tones.iter().flatten().any(|tone| {
@@ -437,6 +458,7 @@ fn valid_frame(frame: &Frame) -> bool {
             frame.roll,
             frame.lateral_g,
             frame.longitudinal_g,
+            frame.yaw_rate,
             frame.pitch_rate,
             frame.roll_rate,
             frame.landing_force_front,
