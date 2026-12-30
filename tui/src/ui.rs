@@ -1,8 +1,9 @@
+use cargopit_config::shaker_trace::WINDOW_SECONDS;
 use ratatui::layout::{Constraint, Direction, Flex, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Cell, Clear, Gauge, List, ListItem, ListState, Paragraph, Row, Table, TableState, Wrap,
+    Borders, Cell, Clear, Gauge, List, ListItem, ListState, Paragraph, Row, Table, TableState, Wrap,
 };
 use ratatui::Frame;
 
@@ -15,8 +16,10 @@ use crate::diagrams;
 use crate::logs;
 use crate::process::SessionKind;
 use crate::schema::{self, FieldId};
+use crate::shaker_monitor::Monitor;
 use crate::simapi_shm;
 use crate::simd_config;
+use crate::telemetry_history::{Plot, Series, ShakerSeries, Window};
 use crate::templates;
 use crate::theme;
 
@@ -369,23 +372,127 @@ fn play_session_line(app: &App) -> Option<Line<'static>> {
 }
 
 fn draw_telemetry(frame: &mut Frame, area: Rect, app: &App) {
+    let shaker_rows = app.shaker_monitor.as_ref().map_or(0, Monitor::rows);
+    let history_height = Series::ALL.len() as u16 + consts::LAYOUT_BORDER_LINES + shaker_rows;
+    let compact = area.height < consts::LAYOUT_TELEMETRY_SUMMARY_HEIGHT + history_height;
+    let bottom_border = u16::from(compact);
+    let rows = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(history_height - bottom_border),
+    ])
+    .split(area);
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Percentage(consts::LAYOUT_TELEMETRY_SPLIT_LEFT),
             Constraint::Percentage(consts::LAYOUT_TELEMETRY_SPLIT_RIGHT),
         ])
-        .split(area);
+        .split(rows[0]);
+    let borders = if compact {
+        Borders::ALL - Borders::BOTTOM
+    } else {
+        Borders::ALL
+    };
     frame.render_widget(
         Paragraph::new(telemetry_session_lines(app))
-            .block(theme::panel(consts::TITLE_TELEMETRY_SESSION)),
+            .block(theme::panel(consts::TITLE_TELEMETRY_SESSION).borders(borders)),
         cols[0],
     );
     frame.render_widget(
         Paragraph::new(telemetry_control_lines(app))
-            .block(theme::panel(consts::TITLE_TELEMETRY_CONTROLS)),
+            .block(theme::panel(consts::TITLE_TELEMETRY_CONTROLS).borders(borders)),
         cols[1],
     );
+    draw_telemetry_history(frame, rows[1], app, borders);
+}
+
+fn draw_telemetry_history(frame: &mut Frame, area: Rect, app: &App, borders: Borders) {
+    let history = &app.telemetry_history;
+    let window = history.displayed();
+    let mut title = format!("{} · {WINDOW_SECONDS} s", consts::TITLE_TELEMETRY_HISTORY);
+    if history.paused() {
+        title.push_str(&format!(" · {}", consts::LABEL_HISTORY_PAUSED));
+    } else if window.is_empty() {
+        title.push_str(&format!(" · {}", consts::LABEL_HISTORY_WAITING));
+    }
+    let block = theme::panel(title).borders(borders);
+    let label_width = consts::TELEMETRY_LABEL_WIDTH + 1;
+    let width = usize::from(block.inner(area).width)
+        .saturating_sub(label_width + consts::TELEMETRY_HISTORY_SCALE_WIDTH);
+    let mut lines = Series::ALL
+        .map(|series| history_line(series.label(), window.plot(series, width)))
+        .to_vec();
+    if let Some(monitor) = &app.shaker_monitor {
+        lines.extend(shaker_history_lines(monitor, window, width));
+    }
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+fn history_line(label: &'static str, plot: Plot) -> Line<'static> {
+    let blocks = consts::TELEMETRY_HISTORY_BLOCKS;
+    let bars = plot
+        .columns
+        .iter()
+        .map(|value| {
+            value.map_or(' ', |value| {
+                let fraction = clamp_unit(value / plot.ceiling);
+                blocks[(fraction * (blocks.len() - 1) as f64).round() as usize]
+            })
+        })
+        .collect::<String>();
+    let mut line = kv_line(label, bars);
+    if plot.columns.iter().any(Option::is_some) {
+        line.spans.push(Span::styled(
+            format!("  0–{:.0}", plot.ceiling),
+            theme::style_muted(),
+        ));
+    }
+    line
+}
+
+fn shaker_history_lines(monitor: &Monitor, window: &Window, width: usize) -> Vec<Line<'static>> {
+    let streams = monitor.streams();
+    let index = monitor.selection();
+    let Some(stream) = streams.get(index) else {
+        let status = if monitor.online() {
+            consts::LABEL_SHAKER_NO_STREAMS
+        } else {
+            consts::LABEL_SHAKER_UNAVAILABLE
+        };
+        return vec![Line::styled(status, theme::style_muted())];
+    };
+    let connection = if !monitor.online() {
+        consts::LABEL_SHAKER_TRACE_ENDED
+    } else if stream.connected {
+        consts::LABEL_SHAKER_CONNECTED
+    } else {
+        consts::LABEL_SHAKER_DISCONNECTED
+    };
+    let mut lines = vec![
+        Line::styled(
+            format!(
+                "[{}/{}] {} · {} · {} {}%",
+                index + 1,
+                streams.len(),
+                stream.node,
+                connection,
+                consts::LABEL_SHAKER_VOLUME,
+                stream.volume_percent
+            ),
+            theme::style_title(),
+        ),
+        Line::styled(
+            format!("{} {}", consts::LABEL_SHAKER_SINK, stream.sink),
+            theme::style_muted(),
+        ),
+    ];
+    lines.extend(ShakerSeries::ALL.map(|series| {
+        history_line(
+            series.label(),
+            window.plot_shaker(series, width, &stream.points),
+        )
+    }));
+    lines
 }
 
 fn telemetry_session_lines(app: &App) -> Vec<Line<'static>> {
@@ -422,6 +529,13 @@ fn telemetry_session_lines(app: &App) -> Vec<Line<'static>> {
         ),
         kv_line(consts::LABEL_POSITION, view.position.to_string()),
         kv_line(consts::LABEL_MTICK, view.mtick.to_string()),
+        kv_line(
+            consts::LABEL_LOCAL_VEL,
+            format!(
+                "{:.1} {:.1} {:.1}",
+                view.xvelocity, view.yvelocity, view.zvelocity
+            ),
+        ),
     ]
 }
 
@@ -465,13 +579,6 @@ fn telemetry_control_lines(app: &App) -> Vec<Line<'static>> {
         kv_line(consts::LABEL_STEER, format!("{:.2}", view.steer)),
         kv_line(consts::LABEL_FUEL, fuel),
         kv_line(consts::LABEL_ABS, format!("{:.2}", view.abs)),
-        kv_line(
-            consts::LABEL_LOCAL_VEL,
-            format!(
-                "{:.1} {:.1} {:.1}",
-                view.xvelocity, view.yvelocity, view.zvelocity
-            ),
-        ),
     ]
 }
 
@@ -1948,6 +2055,106 @@ mod tests {
             assert!(dump.contains(consts::TITLE_RIG_SHARED), "{dump}");
             assert!(dump.contains(consts::TITLE_CHECKLIST), "{dump}");
             assert!(dump.contains(consts::CHECK_SIMD), "{dump}");
+        });
+    }
+
+    #[test]
+    fn rig_telemetry_displays_and_pauses_all_graphs_at_minimum_size() {
+        with_app(|app| {
+            let key =
+                |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+            app.handle_key(key(consts::KEY_TELEMETRY)).unwrap();
+            assert_eq!(app.screen, Screen::Telemetry);
+            let now = cargopit_config::shaker_trace::current_slot();
+            let mut view = simapi_shm::TelemetryView {
+                valid: 1,
+                simon: 1,
+                maxrpm: 8000,
+                ..Default::default()
+            };
+            app.telemetry_history.update(now, &view, None);
+            view.mtick += 1;
+            view.rpms = view.maxrpm;
+            view.velocity = 120;
+            view.gas = 1.0;
+            view.brake = 1.0;
+            view.abs = 1.0;
+            app.telemetry_history.update(now, &view, None);
+            app.telemetry = view;
+
+            app.handle_key(key(consts::KEY_SPACE)).unwrap();
+            let dump =
+                render_dump_size(app, consts::MIN_TERMINAL_WIDTH, consts::MIN_TERMINAL_HEIGHT);
+            assert!(dump.contains(consts::TITLE_TELEMETRY_HISTORY), "{dump}");
+            assert!(dump.contains(consts::LABEL_HISTORY_PAUSED), "{dump}");
+            for series in Series::ALL {
+                assert!(
+                    dump.lines()
+                        .any(|line| line.contains(series.label()) && line.contains("█  0–")),
+                    "{dump}"
+                );
+            }
+            app.handle_key(key(consts::KEY_SPACE)).unwrap();
+            assert!(!app.telemetry_history.paused());
+            app.handle_key(key(consts::KEY_ESC)).unwrap();
+            assert_eq!(app.screen, Screen::Rig);
+        });
+    }
+
+    #[test]
+    fn shaker_graphs_show_peak_and_routing_at_minimum_size() {
+        use cargopit_config::shaker_trace::{Point, Stream};
+
+        with_app(|app| {
+            let key =
+                |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+            app.handle_key(key(consts::KEY_TELEMETRY)).unwrap();
+            app.handle_key(key(consts::KEY_SHAKER_HISTORY)).unwrap();
+            let slot = cargopit_config::shaker_trace::current_slot();
+            app.telemetry_history.update(slot, &app.telemetry, None);
+            app.shaker_monitor.as_mut().unwrap().set_test_streams(vec![
+                Stream {
+                    node: "cargopit.Gear".into(),
+                    sink: "onboard".into(),
+                    volume_percent: 40,
+                    connected: true,
+                    points: vec![Point {
+                        slot,
+                        hz: 45.0,
+                        amplitude: 100,
+                    }],
+                },
+                Stream {
+                    node: "cargopit.Engine".into(),
+                    sink: "external".into(),
+                    volume_percent: 50,
+                    connected: false,
+                    points: Vec::new(),
+                },
+            ]);
+            let dump =
+                render_dump_size(app, consts::MIN_TERMINAL_WIDTH, consts::MIN_TERMINAL_HEIGHT);
+            for label in [
+                "cargopit.Gear",
+                "onboard",
+                "connected",
+                "█  0–45",
+                "█  0–100",
+            ] {
+                assert!(dump.contains(label), "{dump}");
+            }
+            app.handle_key(key(consts::KEY_SPACE)).unwrap();
+            app.shaker_monitor
+                .as_mut()
+                .unwrap()
+                .set_test_streams(Vec::new());
+            app.handle_key(key(consts::KEY_RIGHT)).unwrap();
+            let dump =
+                render_dump_size(app, consts::MIN_TERMINAL_WIDTH, consts::MIN_TERMINAL_HEIGHT);
+            assert!(dump.contains("cargopit.Engine"), "{dump}");
+            assert!(dump.contains("disconnected"), "{dump}");
+            app.handle_key(key(consts::KEY_SPACE)).unwrap();
+            assert!(render_dump(app).contains(consts::LABEL_SHAKER_NO_STREAMS));
         });
     }
 

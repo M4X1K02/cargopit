@@ -22,8 +22,10 @@ use crate::paths;
 use crate::process::{self, ChildSession, ProcessStatus, SessionKind, TestScope};
 use crate::schema::{self, DeviceClass, FieldId};
 use crate::seat_sweep::{self, JobKind, SeatSweep};
+use crate::shaker_monitor::Monitor;
 use crate::simapi_shm::{self, RunningGame, SimApiSession, TelemetryView};
 use crate::simd_config::{self, SimdConfig, SimdSim};
+use crate::telemetry_history::History;
 use crate::templates;
 use crate::tui_state::{self, PlayFlags, TuiState};
 use crate::tyres::{self, TyreCar, TyreStore};
@@ -112,6 +114,8 @@ pub struct App {
     pub should_quit: bool,
     pub telemetry: TelemetryView,
     pub telemetry_live: bool,
+    pub(crate) telemetry_history: History,
+    pub(crate) shaker_monitor: Option<Monitor>,
     pub flow_frame: u64,
     pub running_games: Vec<RunningGame>,
     shm: SimApiSession,
@@ -193,6 +197,8 @@ impl App {
             should_quit: false,
             telemetry: TelemetryView::default(),
             telemetry_live: false,
+            telemetry_history: History::default(),
+            shaker_monitor: None,
             flow_frame: 0,
             running_games: Vec::new(),
             shm: SimApiSession::new(),
@@ -393,6 +399,17 @@ impl App {
             self.refresh_runtime();
         }
         self.sample_telemetry();
+        let test_pid = self
+            .child
+            .as_ref()
+            .filter(|session| session.kind == SessionKind::Test)
+            .map(|session| session.child.id());
+        let slot = cargopit_config::shaker_trace::current_slot();
+        self.telemetry_history
+            .update(slot, &self.telemetry, test_pid);
+        if let Some(monitor) = &mut self.shaker_monitor {
+            monitor.update(slot, test_pid);
+        }
         self.sync_simapi_diag();
         self.drain_child();
         if self.child.is_some() {
@@ -660,6 +677,23 @@ impl App {
 
     fn handle_telemetry(&mut self, code: KeyCode) {
         match code {
+            consts::KEY_SPACE => {
+                self.telemetry_history.toggle_pause();
+                if let Some(monitor) = &mut self.shaker_monitor {
+                    monitor.set_paused(self.telemetry_history.paused());
+                }
+            }
+            consts::KEY_SHAKER_HISTORY => {
+                self.shaker_monitor = match self.shaker_monitor.take() {
+                    Some(_) => None,
+                    None => Some(Monitor::new(self.telemetry_history.paused())),
+                };
+            }
+            consts::KEY_LEFT | consts::KEY_RIGHT => {
+                if let Some(monitor) = &mut self.shaker_monitor {
+                    monitor.cycle(code == consts::KEY_RIGHT);
+                }
+            }
             consts::KEY_QUIT | consts::KEY_QUIT_UPPER => self.should_quit = true,
             consts::KEY_ESC => self.return_to_rig(),
             _ => {}
