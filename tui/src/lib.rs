@@ -1,10 +1,12 @@
 pub mod app;
+pub mod checklist;
 pub mod config;
 pub mod consts;
 pub mod control;
 pub mod diagnostics;
 pub mod diagrams;
 pub mod form;
+pub mod handoff;
 pub mod hardware;
 pub mod libconfig;
 pub mod logs;

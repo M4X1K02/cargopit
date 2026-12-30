@@ -4,7 +4,34 @@ Guidance for coding agents working in this repository.
 
 Cargopit is a hard fork of [monocoque](https://github.com/Spacefreak18/monocoque): a Rust device manager for driving and flight simulators (USB HID, serial/Arduino, haptic shakers, tachometers, wheels, and pedals). It reads live sim data through the [simapi](https://github.com/spacefreak18/simapi) shared-memory API.
 
-User-facing docs: [README.md](README.md), [HOW-TO-USE.md](HOW-TO-USE.md), and [spacefreak18.github.io/simapi](https://spacefreak18.github.io/simapi/).
+User-facing docs: [README.md](README.md), [HOW-TO-USE.md](HOW-TO-USE.md), and [spacefreak18.github.io/simapi](https://spacefreak18.github.io/simapi/). Scope and the session-front-door plan: [docs/rig-session-plan.md](docs/rig-session-plan.md).
+
+## Scope
+
+Cargopit is the telemetry-to-device gateway and the session front door. Keep changes inside that job.
+
+A feature belongs in this tree when `cargopit play` needs it, or when the user is configuring a Cargopit device. A feature stays out when it would still make sense with Cargopit uninstalled.
+
+Own these:
+
+- simd start, live `SIMAPI.DAT`, UDP bind, and play/test/reload/stop
+- the shared device profile, device presence, and hardware tests
+- shaker tone generation and the Sound device's sink id
+- session health, diagnostics, and handoff to a companion tool
+
+For a companion tool, use three verbs only: detect it, report its status, and open it or copy the next action. Do not import its settings schema, rewrite its config, or rebuild its UI.
+
+Leave these with their owners:
+
+- game mappers and Proton bridges: simapi, simd, simshmbridge
+- force feedback and wheel base settings: kernel drivers, Boxflat, Oversteer
+- haptic EQ, limiting, and graph routing: PipeWire, Easy Effects, Carla, qpwgraph, WirePlumber
+- dashboards, overlays, and lap analysis: a separate app reading `SIMAPI.DAT`
+- motion platforms, ambient lighting, input remapping, firmware flashing
+
+Do not add a plugin SDK, a formula engine, FFB pages, Dash Studio, a motion tuner, a Hyperion layout editor, or a general audio patchbay. Do not vendor Boxflat or Oversteer into the TUI.
+
+The planned order is in [docs/rig-session-plan.md](docs/rig-session-plan.md). Implement the next unfinished step there. Stop when the missing work is another program's domain.
 
 ## Coding rules
 
@@ -29,6 +56,7 @@ Follow these on every change:
 | `conf/` | Example `cargopit.config` |
 | `tests/` | CMake-wrapped `cargo test`, startup scripts, parity goldens. Hardware/interactive tools in `tests/manual/` |
 | `tui/` | Ratatui manager: `cargopit-tui` |
+| `docs/` | Diagrams, protocol notes, and [rig-session-plan.md](docs/rig-session-plan.md) |
 | `tools/` | Installer helpers, distro packaging, haptic seat-sweep / filter-chain generators |
 | `udev/` | `69-cargopit.rules` |
 | `.github/workflows/` | PR build (`pr-build.yaml`), installer CI (`installer.yml`), manual release packages (`ci.yaml`) |

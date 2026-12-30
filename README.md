@@ -14,7 +14,28 @@ Linux device manager for driving and flight simulators. It reads live telemetry 
 
 The device manager is written in Rust. `./install.sh --from-source` installs the host as `cargopit`. The simapi mapper, the simd daemon, and the Arduino sketches stay C. Cargopit talks to them from Rust.
 
-Usage docs for sims, bridges, and hardware: [spacefreak18.github.io/simapi](https://spacefreak18.github.io/simapi/). Device setup after the binaries exist: [HOW-TO-USE.md](HOW-TO-USE.md).
+Usage docs for sims, bridges, and hardware: [spacefreak18.github.io/simapi](https://spacefreak18.github.io/simapi/). Device setup after the binaries exist: [HOW-TO-USE.md](HOW-TO-USE.md). Scope, companion tools, and the session-front-door plan: [docs/rig-session-plan.md](docs/rig-session-plan.md).
+
+## Scope
+
+Cargopit owns one job: get the live telemetry frame onto the configured hardware, and give that session a front door. `cargopit play` is the engine. `cargopit-tui` starts, watches, tunes, tests, and stops that engine.
+
+A Linux rig already has specialist tools for the rest of the stack. Cargopit detects those tools, reports whether the session can use them, and hands the user off. It does not absorb their engines or rebuild their screens.
+
+| Job | Owner |
+| --- | --- |
+| Game mapping and `SIMAPI.DAT` | simd, simapi, simshmbridge |
+| Device ticks, tests, device profile | Cargopit |
+| Wheel force feedback and base settings | Kernel drivers, [Boxflat](https://github.com/Lawstorant/boxflat), [Oversteer](https://github.com/berarma/oversteer) |
+| Haptic EQ, limiting, seat-correction graph | PipeWire, Easy Effects, Carla, WirePlumber |
+| Dashboards, overlays, lap analysis | A dash or overlay app reading `SIMAPI.DAT` |
+| Motion platforms | A motion cueing stack |
+| Ambient screen lighting | Hyperion |
+| Button maps and keyboard emulation | The kernel, Steam Input, an input remapper |
+
+Cargopit still writes live wheel LEDs and flags. On a Moza that means sharing the serial port with Boxflat, as in [Telemetry gateway](#telemetry-gateway). Cargopit still generates shaker tones. EQ and limiting stay on the processor sink named as the Sound device id, as in [Audio filters](#audio-filters).
+
+The session UI hides those seams: the Rig board shows whether simd, the bridge, the sink, the devices, and the companion apps are ready, then either fixes the Cargopit step or opens the other tool. The remaining order is in [docs/rig-session-plan.md](docs/rig-session-plan.md).
 
 ## Telemetry gateway
 
@@ -148,13 +169,15 @@ The frames below are the current UI with a sample profile and a sample SIMAPI se
 
 ### Rig
 
-The Rig board is the home screen. The header shows the profile, play phase, live title, and health. Health is **ready** only when simd, cargopit, live SIMAPI, and every configured device are up. Each row is one device in the shared profile. A missing device is named on its row. On a wide terminal, Enter focuses the selected device beside the list; on a narrow terminal, Enter opens Tune.
+The Rig board is the home screen. The header shows the profile, play phase, live title, and health. Health is **ready** only when simd, cargopit, live SIMAPI, and every configured device are up. Each row is one device in the shared profile. A missing port or sink is named on that row. The session checklist sits under the list: simd, play, live SIMAPI, devices, sinks, groups, udev, and, when the profile needs them, the bridge EXE and Boxflat or Oversteer. On a wide terminal, Enter focuses the selected device beside the list; on a narrow terminal, Enter opens Tune.
+
+`p` starts play, `R` restarts, `x` stops. `t` tests the selected device. `b` copies the Steam bridge launch option for the current title. `w` opens Boxflat or Oversteer when that wheel is configured.
 
 ![Rig board: shared profile and the selected device](docs/tui/dashboard.png)
 
 ### Tune
 
-Sound rows show the speaker mask and the effect sliders (volume, frequency, threshold). EQ and limiting are not tuned here: route the device to a processor sink as in [Audio filters](#audio-filters). Save writes the config. Apply reloads the devices of a running play session through its control socket when that session plays the same profile, and restarts play otherwise.
+A Sound row starts with the output device, channel, volume, and effect controls. FPS stays at the end of the list. EQ and limiting are not tuned here: route the device to a processor sink as in [Audio filters](#audio-filters). Save writes the config. Apply reloads the devices of a running play session through its control socket when that session plays the same profile, and restarts play otherwise.
 
 ![Offline tune for an engine shaker, right channel](docs/tui/tune.png)
 
@@ -175,6 +198,8 @@ Sound rows show the speaker mask and the effect sliders (volume, frequency, thre
 | ------------------ | -------------------------------------------------------------- |
 | `o` `l` `v`        | Setup, Logs, Telemetry; Esc returns to the Rig                 |
 | `p` `R` `x`        | Start, restart, or stop play                                   |
+| `b`                | Copy the Steam bridge launch option for the current title      |
+| `w`                | Open Boxflat or Oversteer when that wheel is configured        |
 | Enter / Space      | Focus tune, or toggle the selected device                      |
 | `t`                | Start or stop a hardware test for the selected device          |
 | `a` `e` `y` `d`    | Add, edit, duplicate, delete a device                          |

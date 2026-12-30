@@ -9,16 +9,18 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
 };
 
+use crate::checklist;
 use crate::config::{self, CargopitConfig, DeviceEntry, SimProfile};
 use crate::consts;
 use crate::control;
 use crate::diagnostics::{self, Diagnostics};
 use crate::form::DeviceForm;
+use crate::handoff;
 use crate::hardware::Discovery;
 use crate::logs::LogState;
 use crate::paths;
 use crate::process::{self, ChildSession, ProcessStatus, SessionKind, TestScope};
-use crate::schema::{DeviceClass, FieldId};
+use crate::schema::{self, DeviceClass, FieldId};
 use crate::seat_sweep::{self, JobKind, SeatSweep};
 use crate::simapi_shm::{self, RunningGame, SimApiSession, TelemetryView};
 use crate::simd_config::{self, SimdConfig, SimdSim};
@@ -79,6 +81,7 @@ pub struct App {
     pub raw_on_disk: String,
     pub tui_state: TuiState,
     pub status: ProcessStatus,
+    pub process_listing: String,
     pub play_status: Option<control::PlayStatus>,
     pub discovery: Discovery,
     pub logs: LogState,
@@ -155,6 +158,7 @@ impl App {
             raw_on_disk,
             tui_state,
             status: ProcessStatus::default(),
+            process_listing: String::new(),
             play_status: None,
             discovery: Discovery::default(),
             logs: LogState::new(),
@@ -302,6 +306,7 @@ impl App {
 
     fn refresh_runtime(&mut self) {
         let listing = process::process_listing();
+        self.process_listing = listing.clone();
         self.status = process::check_processes_from(&listing);
         if self.status.cargopit_running {
             self.request_status();
@@ -701,6 +706,8 @@ impl App {
             consts::KEY_PLAY => self.start_play(),
             consts::KEY_RESTART => self.restart_play(),
             consts::KEY_STOP => self.stop_all(),
+            consts::KEY_COPY_BRIDGE => self.copy_bridge_launch_option(),
+            consts::KEY_OPEN_COMPANION => self.open_wheel_settings(),
             consts::KEY_UP | consts::KEY_K => self.move_rig_device(shift, -1),
             consts::KEY_DOWN | consts::KEY_J => self.move_rig_device(shift, 1),
             consts::KEY_G_UPPER => self.reorder_and_sync(1),
@@ -731,6 +738,46 @@ impl App {
             return Ok(());
         }
         self.handle_tune(key)
+    }
+
+    fn copy_bridge_launch_option(&mut self) {
+        let Some(exe_name) = checklist::needed_bridge_exe(self) else {
+            self.message = consts::MSG_NO_BRIDGE_NEEDED.into();
+            return;
+        };
+        let Some(path) = handoff::bridge_exe_path(exe_name) else {
+            self.message = format!("{}: {exe_name}", consts::MSG_BRIDGE_EXE_MISSING);
+            return;
+        };
+        let option = handoff::steam_launch_option(&path);
+        if handoff::copy_text(&option) {
+            self.message = format!("{}: {option}", consts::MSG_COPIED_BRIDGE);
+            return;
+        }
+        self.message = format!("{}: {option}", consts::MSG_BRIDGE_OPTION);
+    }
+
+    fn open_wheel_settings(&mut self) {
+        let Some(profile) = self.current_profile() else {
+            self.message = consts::MSG_NO_COMPANION.into();
+            return;
+        };
+        let binary = if handoff::profile_has_moza(&profile.devices) {
+            consts::BINARY_BOXFLAT
+        } else if handoff::profile_has_oversteer_wheel(&profile.devices) {
+            consts::BINARY_OVERSTEER
+        } else {
+            self.message = consts::MSG_NO_COMPANION.into();
+            return;
+        };
+        if handoff::companion_binary(binary).is_none() {
+            self.message = format!("{}: {binary}", consts::MSG_COMPANION_MISSING);
+            return;
+        }
+        match handoff::launch_companion(binary) {
+            Ok(()) => self.message = format!("{} {binary}", consts::MSG_OPENED_COMPANION),
+            Err(err) => self.message = err.to_string(),
+        }
     }
 
     fn move_rig_device(&mut self, shift: bool, delta: isize) {
@@ -1283,22 +1330,12 @@ impl App {
             }
             consts::KEY_LEFT | consts::KEY_H | consts::KEY_MINUS => {
                 if let Some(field) = fields.get(self.tune_index).copied() {
-                    self.form.field_index = index_of_field(&self.form, field);
-                    if field == FieldId::Pan {
-                        self.form.move_output_slot(-1);
-                    } else {
-                        self.form.nudge(field, -1, large);
-                    }
+                    self.adjust_tune_field(field, -1, large);
                 }
             }
             consts::KEY_RIGHT | consts::KEY_L | consts::KEY_PLUS | consts::KEY_EQUALS => {
                 if let Some(field) = fields.get(self.tune_index).copied() {
-                    self.form.field_index = index_of_field(&self.form, field);
-                    if field == FieldId::Pan {
-                        self.form.move_output_slot(1);
-                    } else {
-                        self.form.nudge(field, 1, large);
-                    }
+                    self.adjust_tune_field(field, 1, large);
                 }
             }
             consts::KEY_SPACE => {
@@ -1326,6 +1363,15 @@ impl App {
             _ => {}
         }
         Ok(())
+    }
+
+    fn adjust_tune_field(&mut self, field: FieldId, delta: i32, large: bool) {
+        self.form.field_index = index_of_field(&self.form, field);
+        if field == FieldId::Pan || schema::is_identity(field) || schema::is_combo(field) {
+            self.form.cycle_current(&self.discovery, delta);
+            return;
+        }
+        self.form.nudge(field, delta, large);
     }
 
     fn handle_profile_edit(&mut self, code: KeyCode) -> Result<()> {
@@ -1905,25 +1951,68 @@ fn editor_parent(screen: &Screen) -> Screen {
 }
 
 pub fn tune_fields(form: &DeviceForm) -> Vec<FieldId> {
-    form.fields()
+    let sound = form.device.class() == DeviceClass::Sound;
+    let fields: Vec<FieldId> = form
+        .fields()
         .into_iter()
-        .filter(|field| {
-            matches!(
-                field,
-                FieldId::Volume
-                    | FieldId::Pan
-                    | FieldId::Frequency
-                    | FieldId::FrequencyMax
-                    | FieldId::Amplitude
-                    | FieldId::AmplitudeMax
-                    | FieldId::Threshold
-                    | FieldId::Duration
-                    | FieldId::Ampfactor
-                    | FieldId::Fanpower
-                    | FieldId::Fps
-            )
-        })
-        .collect()
+        .filter(|field| tune_field_visible(*field, sound))
+        .collect();
+    if sound {
+        return order_tune_fields(fields, schema::SOUND_TUNE_ORDER);
+    }
+    move_tune_tail(fields, schema::HOST_TUNE_TAIL)
+}
+
+fn order_tune_fields(fields: Vec<FieldId>, order: &[FieldId]) -> Vec<FieldId> {
+    let mut ordered = Vec::new();
+    for wanted in order {
+        if fields.contains(wanted) {
+            ordered.push(*wanted);
+        }
+    }
+    for field in &fields {
+        if !ordered.contains(field) {
+            ordered.push(*field);
+        }
+    }
+    ordered
+}
+
+fn move_tune_tail(fields: Vec<FieldId>, tail: &[FieldId]) -> Vec<FieldId> {
+    let mut ordered: Vec<FieldId> = fields
+        .iter()
+        .copied()
+        .filter(|field| !tail.contains(field))
+        .collect();
+    for wanted in tail {
+        if fields.contains(wanted) {
+            ordered.push(*wanted);
+        }
+    }
+    ordered
+}
+
+fn tune_field_visible(field: FieldId, sound: bool) -> bool {
+    if sound && field == FieldId::Devid {
+        return true;
+    }
+    matches!(
+        field,
+        FieldId::Volume
+            | FieldId::Pan
+            | FieldId::Effect
+            | FieldId::Modulation
+            | FieldId::Tyre
+            | FieldId::Frequency
+            | FieldId::FrequencyMax
+            | FieldId::Amplitude
+            | FieldId::AmplitudeMax
+            | FieldId::Threshold
+            | FieldId::Duration
+            | FieldId::Ampfactor
+            | FieldId::Fanpower
+            | FieldId::Fps
+    )
 }
 
 fn index_of_field(form: &DeviceForm, field: FieldId) -> usize {

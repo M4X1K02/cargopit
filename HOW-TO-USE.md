@@ -85,7 +85,7 @@ Start a session with `start-cargopit`, `cargopit play`, or `cargopit-tui`. Cargo
 
 If simd is not installed, that is the one case that needs a human: install simd and try again.
 
-Shared-memory titles still need the bridge EXE in the Steam launch command (`SIMD_BRIDGE_EXE=... %command%`). The installer can also enable `simd.service` so mapping is ready at login. If the simd binary was installed under `/usr/local`, the launcher already sets `LD_LIBRARY_PATH`.
+Shared-memory titles still need the bridge EXE in the Steam launch command (`SIMD_BRIDGE_EXE=... %command%`). On the Rig board, `b` copies that option for the current title. The installer can also enable `simd.service` so mapping is ready at login. If the simd binary was installed under `/usr/local`, the launcher already sets `LD_LIBRARY_PATH`.
 
 ## Troubleshooting
 

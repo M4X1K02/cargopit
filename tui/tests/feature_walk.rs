@@ -103,6 +103,8 @@ fn walks_all_tui_features() {
             consts::VIEW_RIG,
             consts::TITLE_RIG_SHARED,
             consts::LABEL_PROFILE,
+            consts::TITLE_CHECKLIST,
+            consts::CHECK_SIMD,
         ],
     );
     let dash = render_text(&mut app, SHOT_WIDTH, SHOT_HEIGHT);

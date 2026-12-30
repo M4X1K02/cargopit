@@ -178,6 +178,8 @@ pub const KEY_TELEMETRY: KeyCode = KeyCode::Char('v');
 pub const KEY_PLAY: KeyCode = KeyCode::Char('p');
 pub const KEY_RESTART: KeyCode = KeyCode::Char('R');
 pub const KEY_STOP: KeyCode = KeyCode::Char('x');
+pub const KEY_COPY_BRIDGE: KeyCode = KeyCode::Char('b');
+pub const KEY_OPEN_COMPANION: KeyCode = KeyCode::Char('w');
 pub const KEY_PLUS: KeyCode = KeyCode::Char('+');
 pub const KEY_MINUS: KeyCode = KeyCode::Char('-');
 pub const KEY_EQUALS: KeyCode = KeyCode::Char('=');
@@ -259,6 +261,14 @@ pub const SERIAL_WHEEL_SUBTYPES: &[&str] = &[
     SUBTYPE_MOZA_R9,
     SUBTYPE_MOZA_NEW,
     SUBTYPE_MOZA_R5,
+    SUBTYPE_MOZA_KS_PRO,
+];
+pub const MOZA_WHEEL_SUBTYPES: &[&str] = &[
+    SUBTYPE_MOZA_R3,
+    SUBTYPE_MOZA_R5,
+    SUBTYPE_MOZA_R8,
+    SUBTYPE_MOZA_R9,
+    SUBTYPE_MOZA_NEW,
     SUBTYPE_MOZA_KS_PRO,
 ];
 
@@ -493,6 +503,59 @@ pub const TITLE_CONFIRM: &str = "Confirm";
 pub const TITLE_SETTINGS: &str = "Setup";
 pub const TITLE_RIG: &str = "Rig";
 pub const TITLE_RIG_SHARED: &str = "Rig · shared";
+pub const TITLE_CHECKLIST: &str = "Session";
+pub const CHECK_SIMD: &str = "simd";
+pub const CHECK_PLAY: &str = "play";
+pub const CHECK_SIMAPI: &str = "SIMAPI";
+pub const CHECK_SIMAPI_MAPPED: &str = "mapped, not live";
+pub const CHECK_DEVICES: &str = "devices";
+pub const CHECK_SINKS: &str = "sinks";
+pub const CHECK_SINKS_OK: &str = "present";
+pub const CHECK_GROUPS: &str = "groups";
+pub const CHECK_UDEV: &str = "udev";
+pub const CHECK_BRIDGE: &str = "bridge";
+pub const CHECK_BRIDGE_RUNNING: &str = "running";
+pub const CHECK_BRIDGE_MISSING: &str = "missing";
+pub const CHECK_BOXFLAT: &str = "Boxflat";
+pub const CHECK_OVERSTEER: &str = "Oversteer";
+pub const CHECK_COMPANION_MISSING: &str = "install";
+pub const CHECK_DETAIL_SEP: &str = ", ";
+pub const CHECK_MARK_OK: &str = "ok";
+pub const CHECK_MARK_WAIT: &str = "wait";
+pub const CHECK_LABEL_WIDTH: usize = 10;
+pub const CHECK_ROW_SEP: &str = "  ";
+pub const BINARY_BOXFLAT: &str = "boxflat";
+pub const BINARY_OVERSTEER: &str = "oversteer";
+pub const BRIDGE_ENV: &str = "SIMD_BRIDGE_EXE";
+pub const STEAM_COMMAND: &str = "%command%";
+pub const BRIDGE_DIR_NAME: &str = "simshmbridge";
+pub const BRIDGE_ASSETS_DIR: &str = "assets";
+pub const BRIDGE_EXE_AC: &str = "acbridge.exe";
+pub const BRIDGE_EXE_PCARS2: &str = "pcars2bridge.exe";
+pub const BRIDGE_EXE_RF2: &str = "rf2bridge.exe";
+pub const BRIDGE_EXE_LMU: &str = "lmubridge.exe";
+pub const BRIDGE_EXE_BY_SIM: &[(&str, &str)] = &[
+    ("assettocorsa", BRIDGE_EXE_AC),
+    ("assettocorsacompetizione", BRIDGE_EXE_AC),
+    ("acc", BRIDGE_EXE_AC),
+    ("automobilista2", BRIDGE_EXE_PCARS2),
+    ("ams2", BRIDGE_EXE_PCARS2),
+    ("projectcars2", BRIDGE_EXE_PCARS2),
+    ("pcars2", BRIDGE_EXE_PCARS2),
+    ("rfactor2", BRIDGE_EXE_RF2),
+    ("lemansultimate", BRIDGE_EXE_LMU),
+    ("lmu", BRIDGE_EXE_LMU),
+];
+pub const CLIPBOARD_WL_COPY: &[&str] = &["wl-copy"];
+pub const CLIPBOARD_XCLIP: &[&str] = &["xclip", "-selection", "clipboard"];
+pub const CLIPBOARD_XSEL: &[&str] = &["xsel", "--clipboard", "--input"];
+pub const MSG_COPIED_BRIDGE: &str = "Copied Steam launch option";
+pub const MSG_BRIDGE_OPTION: &str = "Steam launch option";
+pub const MSG_NO_BRIDGE_NEEDED: &str = "This title does not need a bridge EXE";
+pub const MSG_BRIDGE_EXE_MISSING: &str = "Bridge EXE is not installed";
+pub const MSG_OPENED_COMPANION: &str = "Opened";
+pub const MSG_NO_COMPANION: &str = "No wheel settings app for this profile";
+pub const MSG_COMPANION_MISSING: &str = "Wheel settings app is not installed";
 pub const SETTINGS_BOUND_SEP: &str = " — ";
 pub const SETTINGS_BOUND_IDLE: &str = "idle";
 pub const NOTE_PROFILES_CROSS_GAME: &str =
@@ -625,6 +688,9 @@ pub const GAUGE_DURATION_MAX: f64 = 2.0;
 pub const GAUGE_AMPFACTOR_MAX: f64 = 2.0;
 pub const GAUGE_BAUD_MAX: f64 = 115200.0;
 pub const FIELD_LABEL_WIDTH: usize = 13;
+pub const LABEL_OUTPUT_DEVICE: &str = "Output device";
+pub const HELP_OUTPUT_DEVICE: &str =
+    "PipeWire sink that plays this effect. Left and right cycle the available outputs.";
 pub const FORM_COLUMN_COUNT: usize = 3;
 pub const FORM_COL_SPACING: u16 = 1;
 pub const FORM_COL_GAPS: u16 = (FORM_COLUMN_COUNT - 1) as u16;
@@ -666,6 +732,8 @@ pub const HOTKEY_SETUP: &str = "o";
 pub const HOTKEY_LOGS: &str = "l";
 pub const HOTKEY_TELEMETRY: &str = "v";
 pub const HOTKEY_PLAY_SESSION: &str = "p/R/x";
+pub const HOTKEY_COPY_BRIDGE: &str = "b";
+pub const HOTKEY_OPEN_COMPANION: &str = "w";
 pub const HOTKEY_PROFILE_CYCLE: &str = ",.";
 pub const HOTKEY_MOVE: &str = "↑↓";
 pub const HOTKEY_ENTER: &str = "Enter";
@@ -695,6 +763,8 @@ pub const HELP_DESC_SETUP: &str = "setup";
 pub const HELP_DESC_LOGS: &str = "logs";
 pub const HELP_DESC_VIEW_TELEMETRY: &str = "telemetry";
 pub const HELP_DESC_PLAY_SESSION: &str = "play";
+pub const HELP_DESC_COPY_BRIDGE: &str = "bridge";
+pub const HELP_DESC_OPEN_COMPANION: &str = "wheel";
 pub const HELP_DESC_TEST_SHORT: &str = "test";
 pub const HELP_DESC_APPLY_SHORT: &str = "apply";
 pub const HELP_DESC_SELECT: &str = "select";
@@ -744,6 +814,8 @@ pub const HELP_RIG: &[HelpBinding] = &[
     help_key(HOTKEY_MOVE, HELP_DESC_LIST),
     help_key(HOTKEY_ENTER, HELP_DESC_TUNE),
     help_key(HOTKEY_PLAY_SESSION, HELP_DESC_PLAY_SESSION),
+    help_key(HOTKEY_COPY_BRIDGE, HELP_DESC_COPY_BRIDGE),
+    help_key(HOTKEY_OPEN_COMPANION, HELP_DESC_OPEN_COMPANION),
     help_key(HOTKEY_TEST, HELP_DESC_TEST_SHORT),
     help_key(HOTKEY_APPLY, HELP_DESC_APPLY_SHORT),
     help_key(HOTKEY_SETUP, HELP_DESC_SETUP),
@@ -1085,6 +1157,7 @@ pub const LAYOUT_RIG_SIDE_WIDTH: u16 = LAYOUT_FORM_LIST_MIN;
 pub const LAYOUT_RIG_SPLIT_MIN: u16 = LAYOUT_RIG_LIST_MIN + LAYOUT_RIG_SIDE_WIDTH;
 pub const LAYOUT_RIG_READS_HEIGHT: u16 = 6;
 pub const LAYOUT_RIG_DIAGRAM_HEIGHT: u16 = 5;
+pub const LAYOUT_RIG_LIST_MIN_HEIGHT: u16 = 4;
 pub const RIG_NAME_WIDTH: usize = 12;
 pub const RIG_HEADER_GAP: &str = "  ";
 pub const LABEL_READS: &str = "reads";
