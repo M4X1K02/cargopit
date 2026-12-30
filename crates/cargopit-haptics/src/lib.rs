@@ -17,6 +17,7 @@ pub mod shaker_missed_gear;
 pub mod shaker_ncalc;
 pub mod shaker_profiles;
 pub mod shaker_speed;
+pub mod shaker_speed_curving;
 pub mod shaker_touchdown;
 pub mod shaker_traction_control;
 pub mod shaker_traction_loss;

@@ -53,6 +53,7 @@ const WHEELS_RUMBLE_CONTAINER: &str = "WheelsRumbleContainer";
 const LATERAL_G_CONTAINER: &str = "LateralGforceContainer";
 const ACCELERATION_G_CONTAINER: &str = "AccelerationGforceContainer";
 const DECELERATION_G_CONTAINER: &str = "DecelerationGforceContainer";
+const LOCALIZED_SPEED_CONTAINER: &str = "LocalizedSpeedContainer";
 const GROUP_CONTAINER: &str = "GroupContainer";
 const TONE_OUTPUT: &str = "ToneOutput";
 const FREQUENCY_BASED_ON_PRE_FILTER: &str = "FrequencyBasedOnPreFilter";
@@ -79,6 +80,7 @@ const CANDIDATE_EFFECTS: &[(&str, Effect)] = &[
     (LATERAL_G_CONTAINER, Effect::LateralG),
     (ACCELERATION_G_CONTAINER, Effect::LongitudinalG),
     (DECELERATION_G_CONTAINER, Effect::LongitudinalG),
+    (LOCALIZED_SPEED_CONTAINER, Effect::SpeedCurving),
 ];
 const GEAR_MODE: &str = "GearMode";
 const GEAR_DISENGAGE: u64 = 0;
@@ -87,6 +89,9 @@ const GEAR_ALWAYS: u64 = 2;
 const AUTO_MAX_SPEED: &str = "AutoMaxSpeed";
 const LOW_SPEED: &str = "LowSpeed";
 const HIGH_SPEED: &str = "HighSpeed";
+const MAX_SPEED_PERCENT: &str = "MaxSpeedPercent";
+const CURVATURE: &str = "Curvature";
+const ONLY_IN_TURNS: &str = "OnlyInTurns";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ImportDiagnostic {
@@ -456,6 +461,49 @@ fn candidate_speed_band(report: &mut ImportReport, entry: &CandidateEntry<'_>) -
     Some(serde_json::json!({"min_kmh": low, "max_kmh": high}))
 }
 
+fn candidate_speed_curving(report: &mut ImportReport, entry: &CandidateEntry<'_>) -> Option<Value> {
+    let low = entry.value.get(LOW_SPEED).and_then(Value::as_f64);
+    let high = entry.value.get(HIGH_SPEED).and_then(Value::as_f64);
+    let percent = entry.value.get(MAX_SPEED_PERCENT).and_then(Value::as_f64);
+    let curvature = entry.value.get(CURVATURE).and_then(Value::as_f64);
+    let auto = entry.value.get(AUTO_MAX_SPEED).and_then(Value::as_bool);
+    let only_in_turns = entry.value.get(ONLY_IN_TURNS).and_then(Value::as_bool);
+    let (Some(low), Some(high), Some(percent), Some(curvature), Some(auto), Some(only_in_turns)) =
+        (low, high, percent, curvature, auto, only_in_turns)
+    else {
+        diagnostic(
+            report,
+            entry.path.clone(),
+            "localized speed settings are missing or invalid; defaults retained",
+        );
+        return None;
+    };
+    let band_valid = low.is_finite()
+        && high.is_finite()
+        && low >= 0.0
+        && high >= 0.0
+        && percent.is_finite()
+        && (0.0..=100.0).contains(&percent)
+        && curvature.is_finite()
+        && (0.0..=100.0).contains(&curvature);
+    if !band_valid {
+        diagnostic(
+            report,
+            entry.path.clone(),
+            "localized speed settings are missing or invalid; defaults retained",
+        );
+        return None;
+    }
+    Some(serde_json::json!({
+        "low_speed": low,
+        "high_speed": high,
+        "auto_max_speed": auto,
+        "max_speed_percent": percent,
+        "only_in_turns": only_in_turns,
+        "curvature": curvature,
+    }))
+}
+
 fn make_candidate(
     report: &mut ImportReport,
     root: &Value,
@@ -473,6 +521,7 @@ fn make_candidate(
     let mut shaping = serde_json::Map::new();
     let mut gear_mode = None;
     let mut speed_band = None;
+    let mut speed_curving = None;
     // Two containers may target the same effect (acceleration and
     // deceleration G-force both convert to longitudinal_g). When that
     // happens neither instance is converted, mirroring the per-type
@@ -525,6 +574,8 @@ fn make_candidate(
                     gear_mode = candidate_gear_mode(report, entry);
                 } else if source == SPEED_CONTAINER {
                     speed_band = candidate_speed_band(report, entry);
+                } else if source == LOCALIZED_SPEED_CONTAINER {
+                    speed_curving = candidate_speed_curving(report, entry);
                 }
             }
         }
@@ -535,6 +586,9 @@ fn make_candidate(
     }
     if let Some(band) = speed_band {
         candidate["speed"] = band;
+    }
+    if let Some(settings) = speed_curving {
+        candidate["speed_curving"] = settings;
     }
     if !shaping.is_empty() {
         candidate["shaping"] = Value::Object(shaping);
@@ -1082,6 +1136,43 @@ mod tests {
             .iter()
             .any(|entry| entry.message.contains("longitudinal_g")
                 && entry.message.contains("no instance converted")));
+    }
+
+    #[test]
+    fn converts_localized_speed_container_with_settings() {
+        let input = json!({"EffectsContainers":[{
+            "ContainerType":"LocalizedSpeedContainer","Gain":70,"IsEnabled":true,"IsMuted":false,
+            "LowSpeed":5,"HighSpeed":120,"AutoMaxSpeed":true,"MaxSpeedPercent":90.0,
+            "OnlyInTurns":false,"Curvature":50
+        }]});
+        let report = inspect_profile(input, &BTreeMap::new()).unwrap();
+        assert_eq!(
+            report.candidate_settings["effects"],
+            json!([{"effect":"speed_curving","gain":0.7,"mute":false}])
+        );
+        assert_eq!(
+            report.candidate_settings["speed_curving"],
+            json!({
+                "low_speed":5.0,"high_speed":120.0,"auto_max_speed":true,
+                "max_speed_percent":90.0,"only_in_turns":false,"curvature":50.0
+            })
+        );
+        // Invalid settings keep the effect but retain defaults with a diagnostic.
+        let input = json!({"EffectsContainers":[{
+            "ContainerType":"LocalizedSpeedContainer","Gain":70,"IsEnabled":true,"IsMuted":false,
+            "LowSpeed":5,"HighSpeed":120,"AutoMaxSpeed":true,"MaxSpeedPercent":150.0,
+            "OnlyInTurns":false,"Curvature":50
+        }]});
+        let report = inspect_profile(input, &BTreeMap::new()).unwrap();
+        assert_eq!(
+            report.candidate_settings["effects"],
+            json!([{"effect":"speed_curving","gain":0.7,"mute":false}])
+        );
+        assert!(report.candidate_settings.get("speed_curving").is_none());
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|entry| entry.message.contains("localized speed settings")));
     }
 
     #[test]
