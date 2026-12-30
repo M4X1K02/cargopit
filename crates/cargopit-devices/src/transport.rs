@@ -4,7 +4,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serialport::SerialPort;
@@ -301,7 +301,8 @@ pub fn sysfs_write(path: &str, data: &[u8]) -> Result<(), TransportError> {
     Ok(())
 }
 
-const PULSE_RATE: u32 = 48_000;
+/// Sample rate used by the Pulse shaker streams and their PCM sources.
+pub const PULSE_RATE: u32 = 48_000;
 const PULSE_CHANNELS: u8 = 2;
 const PULSE_SMOKE_FRAMES: usize = 48;
 const PULSE_POLL_ATTEMPTS: u32 = 50;
@@ -317,6 +318,8 @@ pub const PULSE_CONTEXT_FAILED: i32 = 5;
 pub const PULSE_CONTEXT_TERMINATED: i32 = 6;
 pub const PULSE_CONTEXT_MISSING: &str = "pulseaudio context is not ready";
 pub const PULSE_SINK_REQUIRED: &str = "pulseaudio sink name is required";
+pub const PULSE_SINK_MISSING: &str = "configured pulseaudio sink is unavailable";
+pub const PULSE_CHANNEL_MISMATCH: &str = "playback source channel count differs from the stream";
 
 const SHAKER_LATENCY_S: f64 = 0.040;
 const SHAKER_GEAR_LATENCY_S: f64 = 0.040;
@@ -324,6 +327,9 @@ const SHAKER_PERCENT_SCALE: f64 = 100.0;
 const SHAKER_BYTES_PER_SAMPLE: u32 = 2;
 const SHAKER_SINK_UNMUTED: bool = false;
 const SHAKER_BUFFER_DEFAULT: u32 = u32::MAX;
+const SHAKER_RETRY_MS: u64 = 2_000;
+const SHAKER_IDLE_TIMEOUT_MS: u64 = 2_000;
+const SHAKER_DRAIN_TIMEOUT_MS: u64 = 2_000;
 const SHAKER_CHANNELS_STEREO: u8 = 2;
 const SHAKER_CHANNELS_QUAD: u8 = 4;
 const SHAKER_CHANNELS_SURROUND_51: u8 = 6;
@@ -519,13 +525,79 @@ pub struct ShakerRequest {
     pub gear: bool,
 }
 
+/// A stateful source of interleaved S16LE PCM at the Pulse shaker sample rate.
+/// Implementations must return exactly the requested number of bytes, padding
+/// incomplete frames with silence. Connection notifications follow sink identity.
+pub trait PulsePlayback: Send {
+    /// Number of channels in each interleaved PCM frame.
+    fn channels(&self) -> u8;
+    fn render(&mut self, nbytes: usize) -> Vec<u8>;
+    fn set_connected(&mut self, connected: bool);
+    fn is_silent(&self) -> bool;
+}
+
+impl PulsePlayback for ShakerVoice {
+    fn channels(&self) -> u8 {
+        ShakerVoice::channels(self)
+    }
+
+    fn render(&mut self, nbytes: usize) -> Vec<u8> {
+        ShakerVoice::render(self, nbytes)
+    }
+
+    fn set_connected(&mut self, connected: bool) {
+        ShakerVoice::set_connected(self, connected);
+    }
+
+    fn is_silent(&self) -> bool {
+        ShakerVoice::is_silent(self)
+    }
+}
+
+pub type SharedPulsePlayback = Arc<Mutex<dyn PulsePlayback>>;
+
+fn validate_playback_channels(
+    request: &ShakerRequest,
+    voice: Option<&SharedPulsePlayback>,
+) -> Result<(), String> {
+    if let Some(voice) = voice {
+        let channels = voice
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .channels();
+        if channels != request.channels {
+            return Err(PULSE_CHANNEL_MISMATCH.to_owned());
+        }
+    }
+    Ok(())
+}
+
 pub struct PulseSession {
     mainloop: Option<libpulse_binding::mainloop::threaded::Mainloop>,
     context: Option<libpulse_binding::context::Context>,
-    // Boxed so the write-callback pointer stays valid when another stream is stored.
-    #[allow(clippy::vec_box)]
-    streams: Vec<Box<libpulse_binding::stream::Stream>>,
+    streams: Vec<ShakerStream>,
+    pending: Vec<ShakerSpec>,
+    retry_missing: bool,
+    last_retry_ms: Option<u64>,
     outcome: PulseOutcome,
+}
+
+struct ShakerSpec {
+    request: ShakerRequest,
+    voice: Option<SharedPulsePlayback>,
+    last_attempt_ms: Option<u64>,
+}
+
+struct ShakerStream {
+    // Box keeps the address stable for callbacks.
+    stream: Box<libpulse_binding::stream::Stream>,
+    spec: ShakerSpec,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShakerEvent {
+    Connected { node: String, sink: String },
+    Lost { node: String, sink: String },
 }
 
 impl PulseSession {
@@ -562,27 +634,143 @@ impl PulseSession {
         request: &ShakerRequest,
         voice: Option<SharedShaker>,
     ) -> Result<(), String> {
+        self.connect_playback(request, voice.map(|voice| voice as SharedPulsePlayback))
+    }
+
+    /// Connect a mixed PCM source using the same sink checks as legacy shakers.
+    pub fn connect_playback(
+        &mut self,
+        request: &ShakerRequest,
+        voice: Option<SharedPulsePlayback>,
+    ) -> Result<(), String> {
         if request.sink.trim().is_empty() {
             return Err(PULSE_SINK_REQUIRED.to_string());
         }
+        validate_playback_channels(request, voice.as_ref())?;
         if self.outcome != PulseOutcome::Ready {
             return Err(PULSE_CONTEXT_MISSING.to_string());
         }
-        let connected = self.connect_shaker_while_locked(request, voice);
+        let connected = self.connect_shaker_while_locked(request, voice.clone());
         match connected {
             Ok(stream) => {
-                self.streams.push(stream);
+                self.streams.push(ShakerStream {
+                    stream,
+                    spec: ShakerSpec {
+                        request: request.clone(),
+                        voice,
+                        last_attempt_ms: None,
+                    },
+                });
                 Ok(())
             }
             Err(err) => Err(err),
         }
     }
 
+    pub fn enable_sink_retry(&mut self) {
+        self.retry_missing = true;
+    }
+
+    pub fn sink_retry_enabled(&self) -> bool {
+        self.retry_missing && self.outcome == PulseOutcome::Ready
+    }
+
+    pub fn queue_shaker(&mut self, request: ShakerRequest, voice: Option<SharedShaker>) {
+        self.pending.push(ShakerSpec {
+            request,
+            voice: voice.map(|voice| voice as SharedPulsePlayback),
+            last_attempt_ms: None,
+        });
+    }
+
+    /// Retain a format-matched PCM source for retry against its configured sink.
+    pub fn queue_playback(
+        &mut self,
+        request: ShakerRequest,
+        voice: Option<SharedPulsePlayback>,
+    ) -> Result<(), String> {
+        validate_playback_channels(&request, voice.as_ref())?;
+        self.pending.push(ShakerSpec {
+            request,
+            voice,
+            last_attempt_ms: None,
+        });
+        Ok(())
+    }
+
+    /// Retry retained streams against their original sink identity.
+    pub fn reconcile_shakers(&mut self, now_ms: u64) -> Vec<ShakerEvent> {
+        if !self.sink_retry_enabled() {
+            return Vec::new();
+        }
+        let mut events = if self.retry_due(now_ms) {
+            self.drop_lost_streams()
+        } else {
+            Vec::new()
+        };
+        events.extend(self.connect_pending(now_ms));
+        events
+    }
+
+    fn retry_due(&mut self, now_ms: u64) -> bool {
+        if !retry_ready(self.last_retry_ms, now_ms) {
+            return false;
+        }
+        self.last_retry_ms = Some(now_ms);
+        true
+    }
+
+    fn drop_lost_streams(&mut self) -> Vec<ShakerEvent> {
+        let Some(mainloop) = self.mainloop.as_mut() else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        let mut kept = Vec::new();
+        mainloop.lock();
+        for mut shaker in self.streams.drain(..) {
+            if stream_on_sink(&shaker.stream, &shaker.spec.request.sink) {
+                kept.push(shaker);
+                continue;
+            }
+            events.push(shaker_event(&shaker.spec.request, false));
+            release_shaker(*shaker.stream, shaker.spec.voice.as_ref());
+            shaker.spec.last_attempt_ms = None;
+            self.pending.push(shaker.spec);
+        }
+        self.streams = kept;
+        mainloop.unlock();
+        events
+    }
+
+    fn connect_pending(&mut self, now_ms: u64) -> Vec<ShakerEvent> {
+        let Some(index) = self
+            .pending
+            .iter()
+            .position(|spec| retry_ready(spec.last_attempt_ms, now_ms))
+        else {
+            return Vec::new();
+        };
+        let mut spec = self.pending.remove(index);
+        spec.last_attempt_ms = Some(now_ms);
+        match self.connect_shaker_while_locked(&spec.request, spec.voice.clone()) {
+            Ok(stream) => {
+                let event = shaker_event(&spec.request, true);
+                self.streams.push(ShakerStream { stream, spec });
+                vec![event]
+            }
+            Err(_) => {
+                self.pending.push(spec);
+                Vec::new()
+            }
+        }
+    }
+
     fn connect_shaker_while_locked(
         &mut self,
         request: &ShakerRequest,
-        voice: Option<SharedShaker>,
+        voice: Option<SharedPulsePlayback>,
     ) -> Result<Box<libpulse_binding::stream::Stream>, String> {
+        validate_playback_channels(request, voice.as_ref())?;
         let Some(mainloop) = self.mainloop.as_mut() else {
             return Err(PULSE_CONTEXT_MISSING.to_string());
         };
@@ -593,22 +781,38 @@ impl PulseSession {
         let connected = connect_shaker_locked(mainloop, context, request, voice);
         let result = match connected {
             Ok(stream) => Ok(stream),
-            Err(()) => Err(context_errno(context)),
+            Err(ShakerConnectError::Pulse) => Err(context_errno(context)),
+            Err(ShakerConnectError::WrongSink) => Err(PULSE_SINK_MISSING.to_owned()),
         };
         mainloop.unlock();
         result
     }
 
     pub fn disconnect_shakers(&mut self) {
+        self.pending.clear();
+        self.last_retry_ms = None;
         let Some(mainloop) = self.mainloop.as_mut() else {
             self.streams.clear();
             return;
         };
         mainloop.lock();
-        for stream in self.streams.drain(..) {
-            release_stream(*stream);
+        for shaker in self.streams.drain(..) {
+            release_shaker(*shaker.stream, shaker.spec.voice.as_ref());
         }
         mainloop.unlock();
+    }
+
+    /// Let the current test's release and queued audio finish, unless stopped.
+    pub fn drain_shakers(&mut self, mut stopped: impl FnMut() -> bool) {
+        self.pending.clear();
+        self.last_retry_ms = None;
+        let Some(mainloop) = self.mainloop.as_mut() else {
+            self.streams.clear();
+            return;
+        };
+        for shaker in self.streams.drain(..) {
+            drain_shaker(mainloop, shaker, &mut stopped);
+        }
     }
 
     fn from_parts(
@@ -620,9 +824,21 @@ impl PulseSession {
             mainloop,
             context,
             streams: Vec::new(),
+            pending: Vec::new(),
+            retry_missing: false,
+            last_retry_ms: None,
             outcome,
         }
     }
+}
+
+fn retry_ready(last: Option<u64>, now_ms: u64) -> bool {
+    last.is_none_or(|last| now_ms < last || now_ms - last >= SHAKER_RETRY_MS)
+}
+
+enum ShakerConnectError {
+    Pulse,
+    WrongSink,
 }
 
 impl Drop for PulseSession {
@@ -654,8 +870,8 @@ fn connect_shaker_locked(
     mainloop: &mut libpulse_binding::mainloop::threaded::Mainloop,
     context: &mut libpulse_binding::context::Context,
     request: &ShakerRequest,
-    voice: Option<SharedShaker>,
-) -> Result<Box<libpulse_binding::stream::Stream>, ()> {
+    voice: Option<SharedPulsePlayback>,
+) -> Result<Box<libpulse_binding::stream::Stream>, ShakerConnectError> {
     use libpulse_binding::proplist::Proplist;
     use libpulse_binding::sample::{Format, Spec};
     use libpulse_binding::stream::Stream;
@@ -666,19 +882,19 @@ fn connect_shaker_locked(
         rate: PULSE_RATE,
     };
     if !spec.is_valid() {
-        return Err(());
+        return Err(ShakerConnectError::Pulse);
     }
     let map = shaker_channel_map(request.channels);
     let Some(mut props) = Proplist::new() else {
-        return Err(());
+        return Err(ShakerConnectError::Pulse);
     };
     if fill_shaker_props(&mut props, request).is_err() {
-        return Err(());
+        return Err(ShakerConnectError::Pulse);
     }
     let Some(stream) =
         Stream::new_with_proplist(context, &request.stream_name, &spec, Some(&map), &mut props)
     else {
-        return Err(());
+        return Err(ShakerConnectError::Pulse);
     };
     let mut boxed = Box::new(stream);
     let stream_ptr = boxed.as_mut() as *mut Stream;
@@ -688,7 +904,7 @@ fn connect_shaker_locked(
     // callback has to be in place before connect, and any request that arrived
     // while we were waiting has to be filled here. A missed request is not
     // repeated, so the shaker stays silent for the rest of the test.
-    arm_shaker_writes(&mut boxed, stream_ptr, &voice);
+    arm_shaker_writes(&mut boxed, stream_ptr, &request.sink, &voice);
     if boxed
         .connect_playback(
             sink_arg(&request.sink),
@@ -700,31 +916,82 @@ fn connect_shaker_locked(
         .is_err()
     {
         release_stream(*boxed);
-        return Err(());
+        return Err(ShakerConnectError::Pulse);
     }
     if !wait_for_stream(mainloop, stream_ptr) {
         release_stream(*boxed);
-        return Err(());
+        return Err(ShakerConnectError::Pulse);
     }
+    if !stream_on_sink(&boxed, &request.sink) {
+        release_stream(*boxed);
+        return Err(ShakerConnectError::WrongSink);
+    }
+    track_shaker_connection(&mut boxed, stream_ptr, &request.sink, voice.as_ref());
     prime_shaker_playback(stream_ptr, voice.as_ref());
     unmute_shaker(context, &boxed);
     Ok(boxed)
 }
 
+fn track_shaker_connection(
+    stream: &mut libpulse_binding::stream::Stream,
+    stream_ptr: *mut libpulse_binding::stream::Stream,
+    sink: &str,
+    voice: Option<&SharedPulsePlayback>,
+) {
+    let Some(voice) = voice.cloned() else {
+        return;
+    };
+    voice
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .set_connected(true);
+    let moved_voice = voice.clone();
+    let moved_sink = sink.to_owned();
+    stream.set_moved_callback(Some(Box::new(move || {
+        update_shaker_connection(stream_ptr, &moved_voice, &moved_sink);
+    })));
+    let sink = sink.to_owned();
+    stream.set_state_callback(Some(Box::new(move || {
+        update_shaker_connection(stream_ptr, &voice, &sink);
+    })));
+}
+
+fn update_shaker_connection(
+    stream: *mut libpulse_binding::stream::Stream,
+    voice: &SharedPulsePlayback,
+    sink: &str,
+) {
+    let connected = unsafe { stream.as_ref() }.is_some_and(|stream| stream_on_sink(stream, sink));
+    voice
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .set_connected(connected);
+}
+
 fn arm_shaker_writes(
     stream: &mut libpulse_binding::stream::Stream,
     stream_ptr: *mut libpulse_binding::stream::Stream,
-    voice: &Option<SharedShaker>,
+    sink: &str,
+    voice: &Option<SharedPulsePlayback>,
 ) {
     let playback = voice.clone();
+    let sink = sink.to_owned();
     stream.set_write_callback(Some(Box::new(move |nbytes| {
-        write_playback(stream_ptr, nbytes, playback.as_ref());
+        // Backends may move a stream despite DONT_MOVE. Never feed audio to
+        // a sink other than the configured one while reconciliation catches up.
+        let routed =
+            unsafe { stream_ptr.as_ref() }.is_some_and(|stream| stream_on_sink(stream, &sink));
+        if routed {
+            write_playback(stream_ptr, nbytes, playback.as_ref());
+        } else {
+            write_silence(stream_ptr, nbytes);
+        }
     })));
 }
 
 fn prime_shaker_playback(
     stream: *mut libpulse_binding::stream::Stream,
-    voice: Option<&SharedShaker>,
+    voice: Option<&SharedPulsePlayback>,
 ) {
     if stream.is_null() {
         return;
@@ -746,7 +1013,7 @@ fn shaker_flags() -> libpulse_binding::stream::FlagSet {
     FlagSet::INTERPOLATE_TIMING
         | FlagSet::AUTO_TIMING_UPDATE
         | FlagSet::ADJUST_LATENCY
-        | FlagSet::START_UNMUTED
+        | FlagSet::START_MUTED
         | FlagSet::DONT_MOVE
 }
 
@@ -833,6 +1100,23 @@ fn shaker_volumes(request: &ShakerRequest) -> libpulse_binding::volume::ChannelV
     volumes
 }
 
+/// Pulse's software amplitude factors for the same channel volumes used by a
+/// live shaker stream. These do not describe downstream sink volume or DSP.
+pub fn shaker_software_factors(request: &ShakerRequest) -> Option<Vec<f64>> {
+    use libpulse_binding::volume::{ChannelVolumes, VolumeLinear};
+
+    if request.channels == 0 || request.channels > ChannelVolumes::CHANNELS_MAX {
+        return None;
+    }
+    Some(
+        shaker_volumes(request)
+            .get()
+            .iter()
+            .map(|&volume| VolumeLinear::from(volume).0)
+            .collect(),
+    )
+}
+
 fn shaker_volume(percent: i64) -> libpulse_binding::volume::Volume {
     use libpulse_binding::volume::Volume;
 
@@ -899,14 +1183,95 @@ fn unmute_shaker(
 
 fn release_stream(mut stream: libpulse_binding::stream::Stream) {
     stream.set_state_callback(None);
+    stream.set_moved_callback(None);
     stream.set_write_callback(None);
     let _ = stream.disconnect();
+}
+
+fn release_shaker(stream: libpulse_binding::stream::Stream, voice: Option<&SharedPulsePlayback>) {
+    if let Some(voice) = voice {
+        voice
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .set_connected(false);
+    }
+    release_stream(stream);
+}
+
+fn drain_shaker(
+    mainloop: &mut libpulse_binding::mainloop::threaded::Mainloop,
+    shaker: ShakerStream,
+    stopped: &mut impl FnMut() -> bool,
+) {
+    use libpulse_binding::operation::State;
+    let ShakerStream { mut stream, spec } = shaker;
+    mainloop.lock();
+    if let Some(voice) = spec.voice.as_ref() {
+        wait_for_pulse(
+            mainloop,
+            || {
+                !stream_on_sink(&stream, &spec.request.sink)
+                    || voice
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .is_silent()
+            },
+            stopped,
+            SHAKER_IDLE_TIMEOUT_MS,
+        );
+    }
+    if !stopped() && stream_on_sink(&stream, &spec.request.sink) {
+        stream.set_write_callback(None);
+        let operation = stream.drain(None);
+        wait_for_pulse(
+            mainloop,
+            || operation.get_state() != State::Running,
+            stopped,
+            SHAKER_DRAIN_TIMEOUT_MS,
+        );
+    }
+    release_shaker(*stream, spec.voice.as_ref());
+    mainloop.unlock();
+}
+
+fn wait_for_pulse(
+    mainloop: &mut libpulse_binding::mainloop::threaded::Mainloop,
+    mut done: impl FnMut() -> bool,
+    stopped: &mut impl FnMut() -> bool,
+    timeout_ms: u64,
+) {
+    for _ in 0..(timeout_ms / PULSE_POLL_MS) {
+        if stopped() || done() {
+            return;
+        }
+        mainloop.unlock();
+        std::thread::sleep(Duration::from_millis(PULSE_POLL_MS));
+        mainloop.lock();
+    }
+}
+
+fn stream_on_sink(stream: &libpulse_binding::stream::Stream, sink: &str) -> bool {
+    stream.get_state() == libpulse_binding::stream::State::Ready
+        && stream.get_device_name().as_deref() == Some(sink)
+}
+
+fn shaker_event(request: &ShakerRequest, connected: bool) -> ShakerEvent {
+    if connected {
+        return ShakerEvent::Connected {
+            node: request.node.clone(),
+            sink: request.sink.clone(),
+        };
+    }
+    ShakerEvent::Lost {
+        node: request.node.clone(),
+        sink: request.sink.clone(),
+    }
 }
 
 fn write_playback(
     stream: *mut libpulse_binding::stream::Stream,
     nbytes: usize,
-    voice: Option<&SharedShaker>,
+    voice: Option<&SharedPulsePlayback>,
 ) {
     let Some(voice) = voice else {
         write_silence(stream, nbytes);
@@ -916,12 +1281,16 @@ fn write_playback(
     write_bytes(stream, &bytes);
 }
 
-fn render_voice(voice: &Mutex<ShakerVoice>, nbytes: usize) -> Vec<u8> {
+fn render_voice(voice: &Mutex<dyn PulsePlayback>, nbytes: usize) -> Vec<u8> {
     if nbytes == 0 {
         return Vec::new();
     }
     let mut voice = voice.lock().unwrap_or_else(|poison| poison.into_inner());
-    voice.render(nbytes)
+    let bytes = voice.render(nbytes);
+    if bytes.len() != nbytes {
+        return vec![0; nbytes];
+    }
+    bytes
 }
 
 fn write_bytes(stream: *mut libpulse_binding::stream::Stream, bytes: &[u8]) {
@@ -1032,6 +1401,73 @@ fn pulse_state_code(state: libpulse_binding::context::State) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct MixedProbe {
+        connected: bool,
+        renders: usize,
+        wrong_size: bool,
+    }
+
+    impl PulsePlayback for MixedProbe {
+        fn channels(&self) -> u8 {
+            SHAKER_CHANNELS_STEREO
+        }
+
+        fn render(&mut self, nbytes: usize) -> Vec<u8> {
+            self.renders += 1;
+            vec![1; nbytes + usize::from(self.wrong_size)]
+        }
+
+        fn set_connected(&mut self, connected: bool) {
+            self.connected = connected;
+        }
+
+        fn is_silent(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn mixed_playback_rejects_malformed_pcm_and_skips_empty_requests() {
+        let probe: SharedPulsePlayback = Arc::new(Mutex::new(MixedProbe::default()));
+        assert!(render_voice(&probe, 0).is_empty());
+        assert_eq!(render_voice(&probe, 8), vec![1; 8]);
+        let malformed: SharedPulsePlayback = Arc::new(Mutex::new(MixedProbe {
+            wrong_size: true,
+            ..MixedProbe::default()
+        }));
+        assert_eq!(render_voice(&malformed, 8), vec![0; 8]);
+    }
+
+    #[test]
+    fn playback_rejects_channel_mismatch_before_connect_or_retry() {
+        let source: SharedPulsePlayback = Arc::new(Mutex::new(MixedProbe::default()));
+        let mut request = ShakerRequest {
+            sink: "test-sink".into(),
+            node: "test-node".into(),
+            stream_name: "test".into(),
+            effect_name: "test".into(),
+            tyre_name: None,
+            volume_percent: 100,
+            channels: 1,
+            mask: 1,
+            gear: false,
+        };
+        let mut session = PulseSession::not_ready();
+        assert_eq!(
+            session.connect_playback(&request, Some(source.clone())),
+            Err(PULSE_CHANNEL_MISMATCH.into())
+        );
+        assert_eq!(
+            session.queue_playback(request.clone(), Some(source.clone())),
+            Err(PULSE_CHANNEL_MISMATCH.into())
+        );
+        assert!(session.pending.is_empty());
+        request.channels = SHAKER_CHANNELS_STEREO;
+        assert!(session.queue_playback(request, Some(source)).is_ok());
+        assert_eq!(session.pending.len(), 1);
+    }
 
     #[test]
     fn fake_transports_record_writes() {
@@ -1177,6 +1613,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires CARGOPIT_TEST_SINK to name a virtual PulseAudio sink"]
     fn shaker_stream_connects_when_pulse_is_ready() {
         const SAMPLE_VOLUME: i64 = 40;
         let mut session = PulseSession::open();
@@ -1184,7 +1621,7 @@ mod tests {
             return;
         }
         let request = ShakerRequest {
-            sink: "alsa_output.test".to_string(),
+            sink: std::env::var("CARGOPIT_TEST_SINK").expect("set a virtual test sink"),
             node: "cargopit.Gear".to_string(),
             stream_name: "Gear".to_string(),
             effect_name: "Gear".to_string(),
@@ -1209,6 +1646,247 @@ mod tests {
     }
 
     #[test]
+    fn retry_timing_handles_intervals_and_clock_reset() {
+        let mut session = PulseSession::not_ready();
+        assert!(session.retry_due(SHAKER_RETRY_MS));
+        assert!(!session.retry_due(SHAKER_RETRY_MS + 1));
+        assert!(session.retry_due(SHAKER_RETRY_MS * 2));
+        assert!(session.retry_due(0));
+        assert!(!session.retry_due(1));
+    }
+
+    #[test]
+    fn pending_retries_are_spread_across_polls_and_rate_limited_per_stream() {
+        let mut session = PulseSession::not_ready();
+        let request = ShakerRequest {
+            sink: "test-sink".into(),
+            node: "first".into(),
+            stream_name: "first".into(),
+            effect_name: "Engine".into(),
+            tyre_name: None,
+            volume_percent: 0,
+            channels: SHAKER_CHANNELS_STEREO,
+            mask: 1,
+            gear: false,
+        };
+        session.queue_shaker(request.clone(), None);
+        let mut second = request;
+        second.node = "second".into();
+        session.queue_shaker(second, None);
+        assert!(session.connect_pending(0).is_empty());
+        assert_eq!(session.pending[0].request.node, "second");
+        assert_eq!(session.pending[1].last_attempt_ms, Some(0));
+        assert!(session.connect_pending(0).is_empty());
+        assert!(session
+            .pending
+            .iter()
+            .all(|spec| spec.last_attempt_ms == Some(0)));
+        assert!(session.connect_pending(SHAKER_RETRY_MS - 1).is_empty());
+        assert!(session
+            .pending
+            .iter()
+            .all(|spec| spec.last_attempt_ms == Some(0)));
+        assert!(session.connect_pending(SHAKER_RETRY_MS).is_empty());
+        assert_eq!(
+            session
+                .pending
+                .iter()
+                .filter(|spec| spec.last_attempt_ms == Some(SHAKER_RETRY_MS))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn shaker_connection_starts_muted_and_cannot_move() {
+        use libpulse_binding::stream::FlagSet;
+        let flags = shaker_flags();
+        assert!(flags.contains(FlagSet::START_MUTED | FlagSet::DONT_MOVE));
+        assert!(!flags.contains(FlagSet::START_UNMUTED));
+    }
+
+    #[test]
+    #[ignore = "requires an isolated PipeWire session; run tests/manual/shaker-reconnect-isolated.py"]
+    fn isolated_mixed_playback_reconnects_to_configured_sink() {
+        const GUARD_SINK: &str = "cargopit_mixed_guard";
+        const TARGET_SINK: &str = "cargopit_mixed_target";
+        const ATTEMPTS: u32 = 100;
+        const WAIT_MS: u64 = 10;
+        assert_eq!(std::env::var("CARGOPIT_ISOLATED_PULSE").as_deref(), Ok("1"));
+        let guard = isolated_module("load-module", &format!("sink_name={GUARD_SINK}"));
+        let mut session = PulseSession::open();
+        assert_eq!(session.outcome(), PulseOutcome::Ready);
+        session.enable_sink_retry();
+        let probe = Arc::new(Mutex::new(MixedProbe::default()));
+        let source: SharedPulsePlayback = probe.clone();
+        let request = ShakerRequest {
+            sink: TARGET_SINK.to_owned(),
+            node: "cargopit.Mixed".to_owned(),
+            stream_name: "Mixed".to_owned(),
+            effect_name: "Mixed".to_owned(),
+            tyre_name: None,
+            volume_percent: 0,
+            channels: SHAKER_CHANNELS_STEREO,
+            mask: (SHAKER_CHANNEL_BIT << SHAKER_CHANNELS_STEREO) - SHAKER_CHANNEL_BIT,
+            gear: false,
+        };
+        assert!(session
+            .connect_playback(&request, Some(source.clone()))
+            .is_err());
+        session
+            .queue_playback(request.clone(), Some(source))
+            .unwrap();
+        let target = isolated_module("load-module", &format!("sink_name={TARGET_SINK}"));
+        assert_eq!(
+            wait_for_shaker_event(&mut session, true),
+            shaker_event(&request, true)
+        );
+        for _ in 0..ATTEMPTS {
+            if probe.lock().unwrap().renders > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(WAIT_MS));
+        }
+        assert!(probe.lock().unwrap().connected);
+        assert!(probe.lock().unwrap().renders > 0);
+        isolated_module("unload-module", &target);
+        assert_eq!(
+            wait_for_shaker_event(&mut session, false),
+            shaker_event(&request, false)
+        );
+        assert!(!probe.lock().unwrap().connected);
+        let target = isolated_module("load-module", &format!("sink_name={TARGET_SINK}"));
+        assert_eq!(
+            wait_for_shaker_event(&mut session, true),
+            shaker_event(&request, true)
+        );
+        session.drain_shakers(|| false);
+        assert!(!probe.lock().unwrap().connected);
+        isolated_module("unload-module", &target);
+        isolated_module("unload-module", &guard);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated PipeWire session; run tests/manual/shaker-reconnect-isolated.py"]
+    fn isolated_shaker_reconnects_only_to_its_configured_sink() {
+        const GUARD_SINK: &str = "cargopit_isolated_guard";
+        const TARGET_SINK: &str = "cargopit_isolated_target";
+        assert_eq!(std::env::var("CARGOPIT_ISOLATED_PULSE").as_deref(), Ok("1"));
+        let guard = isolated_module("load-module", &format!("sink_name={GUARD_SINK}"));
+        let mut session = PulseSession::open();
+        assert_eq!(session.outcome(), PulseOutcome::Ready);
+        session.enable_sink_retry();
+        let voice = shaking_engine(4_000, 1_000, 8_000, 1.0, 50, 120, 100);
+        let request = ShakerRequest {
+            sink: TARGET_SINK.to_owned(),
+            node: "cargopit.Engine".to_owned(),
+            stream_name: "Engine".to_owned(),
+            effect_name: "Engine".to_owned(),
+            tyre_name: None,
+            volume_percent: 0,
+            channels: SHAKER_CHANNELS_STEREO,
+            mask: (SHAKER_CHANNEL_BIT << SHAKER_CHANNELS_STEREO) - SHAKER_CHANNEL_BIT,
+            gear: false,
+        };
+        assert!(session
+            .connect_shaker(&request, Some(voice.clone()))
+            .is_err());
+        assert!(!voice.lock().unwrap().connected());
+        session.queue_shaker(request.clone(), Some(voice.clone()));
+        assert!(session.reconcile_shakers(0).is_empty());
+        let target = isolated_module("load-module", &format!("sink_name={TARGET_SINK}"));
+        let connected = wait_for_shaker_event(&mut session, true);
+        assert_eq!(
+            connected,
+            ShakerEvent::Connected {
+                node: request.node.clone(),
+                sink: request.sink.clone()
+            }
+        );
+        assert!(voice.lock().unwrap().connected());
+        wait_for_isolated_unmute();
+        isolated_module("unload-module", &target);
+        let lost = wait_for_shaker_event(&mut session, false);
+        assert_eq!(
+            lost,
+            ShakerEvent::Lost {
+                node: request.node.clone(),
+                sink: request.sink.clone()
+            }
+        );
+        assert!(!voice.lock().unwrap().connected());
+        let target = isolated_module("load-module", &format!("sink_name={TARGET_SINK}"));
+        assert_eq!(wait_for_shaker_event(&mut session, true), connected);
+        voice.lock().unwrap().update(
+            &crate::telemetry::Telemetry::new(),
+            &crate::clock::VirtualClock::new(),
+        );
+        session.drain_shakers(|| false);
+        assert!(voice.lock().unwrap().is_silent());
+        assert!(!voice.lock().unwrap().connected());
+        assert!(session.pending.is_empty());
+        session
+            .connect_shaker(&request, Some(voice.clone()))
+            .unwrap();
+        session.drain_shakers(|| true);
+        assert!(!voice.lock().unwrap().connected());
+        isolated_module("unload-module", &target);
+        isolated_module("unload-module", &guard);
+    }
+
+    fn isolated_module(action: &str, value: &str) -> String {
+        let mut command = std::process::Command::new("pactl");
+        command.arg(action);
+        if action == "load-module" {
+            command.arg("module-null-sink");
+        }
+        let output = command.arg(value).output().expect("run pactl");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn wait_for_isolated_unmute() {
+        const ATTEMPTS: u32 = 100;
+        const WAIT_MS: u64 = 10;
+        const UNMUTED: &str = "Mute: no";
+        for _ in 0..ATTEMPTS {
+            let output = std::process::Command::new("pactl")
+                .args(["list", "sink-inputs"])
+                .output()
+                .expect("inspect isolated sink input");
+            assert!(output.status.success());
+            if String::from_utf8_lossy(&output.stdout).contains(UNMUTED) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(WAIT_MS));
+        }
+        panic!("the verified shaker stream did not unmute");
+    }
+
+    fn wait_for_shaker_event(session: &mut PulseSession, connected: bool) -> ShakerEvent {
+        const ATTEMPTS: u64 = 100;
+        const WAIT_MS: u64 = 10;
+        for attempt in 1..=ATTEMPTS {
+            let events = session.reconcile_shakers(attempt * SHAKER_RETRY_MS * 2);
+            for event in events {
+                if matches!(
+                    (&event, connected),
+                    (ShakerEvent::Connected { .. }, true) | (ShakerEvent::Lost { .. }, false)
+                ) {
+                    return event;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(WAIT_MS));
+        }
+        panic!("expected shaker connection event");
+    }
+
+    #[test]
+    #[ignore = "requires CARGOPIT_TEST_SINK to name a virtual PulseAudio sink"]
     fn shaker_stream_renders_once_pulse_asks_for_samples() {
         const SETTLE_MS: u64 = 300;
         const ENGINE_RPM: u32 = 4_000;
@@ -1232,12 +1910,12 @@ mod tests {
             TONE_AMPLITUDE,
         );
         let request = ShakerRequest {
-            sink: String::new(),
+            sink: std::env::var("CARGOPIT_TEST_SINK").expect("set a virtual test sink"),
             node: "cargopit.Engine".to_string(),
             stream_name: "Engine".to_string(),
             effect_name: "Engine".to_string(),
             tyre_name: None,
-            volume_percent: SAMPLE_VOLUME_FOR_PRIME,
+            volume_percent: 0,
             channels: SHAKER_CHANNELS_STEREO,
             mask: (SHAKER_CHANNEL_BIT << SHAKER_CHANNELS_STEREO) - SHAKER_CHANNEL_BIT,
             gear: false,
@@ -1253,8 +1931,6 @@ mod tests {
         session.disconnect_shakers();
         assert!(renders > 0);
     }
-
-    const SAMPLE_VOLUME_FOR_PRIME: i64 = 40;
 
     fn shaking_engine(
         rpm: u32,

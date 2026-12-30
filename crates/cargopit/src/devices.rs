@@ -320,6 +320,22 @@ impl LoadedDevices {
             .unwrap_or(tick_interval_ms(DEFAULT_DEVICE_FPS))
     }
 
+    pub fn enable_shaker_trace(&self) -> Vec<crate::shaker_trace::Source> {
+        self.sounds
+            .iter()
+            .zip(&self.voices)
+            .filter_map(|(request, voice)| {
+                let request = request.as_ref()?.clone();
+                let voice = voice.as_ref()?.clone();
+                voice
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .enable_command_trace();
+                Some(crate::shaker_trace::Source { request, voice })
+            })
+            .collect()
+    }
+
     fn write_sound(&mut self, index: usize, frame: &Telemetry, now_ns: u64) -> Vec<InitNotice> {
         let Some(Some(voice)) = self.voices.get(index) else {
             return Vec::new();
@@ -2040,6 +2056,7 @@ fn finish_sound(entry: &DeviceEntry, id: i32, effect: i32, supports_haptics: boo
 }
 
 fn link_prepared_sound(pulse: &mut Option<&mut PulseSession>, considered: &mut Considered) -> bool {
+    const MSG_WAITING_FOR_SINK: &str = "Sound device will retry its configured sink";
     if considered.prepared.is_none() {
         return true;
     }
@@ -2054,6 +2071,13 @@ fn link_prepared_sound(pulse: &mut Option<&mut PulseSession>, considered: &mut C
             Level::Error,
             games::sound_connect_error(&request.node, &request.sink, &err),
         ));
+        if session.sink_retry_enabled() && !request.sink.trim().is_empty() {
+            session.queue_shaker(request.clone(), considered.voice.clone());
+            considered
+                .notices
+                .push(notice(Level::Warn, MSG_WAITING_FOR_SINK));
+            return true;
+        }
         considered.notices.push(notice(
             Level::Warn,
             games::could_not_initialize_message(CLASS_SOUND),
@@ -6685,8 +6709,8 @@ mod tests {
     fn custom_simled_rejects_an_invalid_count() {
         const PORT: &str = "/dev/ttySIMLED-TEST";
         const INVALID_LED_REPLY: &[u8] = b"nope";
-        let _script = custom_script(CUSTOM_INVALID_SCRIPT_NAME, CUSTOM_SIMLED_LUA);
-        let config = custom_simled_config(PORT, CUSTOM_INVALID_SCRIPT_NAME);
+        let _script = custom_script(CUSTOM_REJECT_SCRIPT_NAME, CUSTOM_SIMLED_LUA);
+        let config = custom_simled_config(PORT, CUSTOM_REJECT_SCRIPT_NAME);
         let loaded = open_simled(&config, |_path| true, Some(INVALID_LED_REPLY));
         assert!(loaded.devices.is_empty());
         assert!(notice_has(
@@ -6783,6 +6807,7 @@ mod tests {
     const ARDUINO_CUSTOM_ERROR: &str = "Message = \"parity\"\nerror(\"boom\")\n";
     const ARDUINO_CUSTOM_MESSAGE: &str = "parity";
     const ARDUINO_SCRIPT_NAME: &str = "cargopit-arduino-custom.lua";
+    const ARDUINO_TICK_SCRIPT_NAME: &str = "cargopit-arduino-custom-tick.lua";
     const ARDUINO_QUIET_SCRIPT_NAME: &str = "cargopit-arduino-custom-quiet.lua";
     const ARDUINO_ERROR_SCRIPT_NAME: &str = "cargopit-arduino-custom-error.lua";
     const ARDUINO_MISSING_SCRIPT_NAME: &str = "cargopit-arduino-custom-missing.lua";
@@ -6820,8 +6845,8 @@ mod tests {
     fn arduino_custom_writes_the_script_message_every_tick() {
         const PORT: &str = "/dev/ttyCUSTOM-TEST";
         const REPEATED_TICKS: usize = 2;
-        let _script = custom_script(ARDUINO_SCRIPT_NAME, ARDUINO_CUSTOM_LUA);
-        let config = arduino_custom_config(PORT, Some(ARDUINO_SCRIPT_NAME));
+        let _script = custom_script(ARDUINO_TICK_SCRIPT_NAME, ARDUINO_CUSTOM_LUA);
+        let config = arduino_custom_config(PORT, Some(ARDUINO_TICK_SCRIPT_NAME));
         let loaded = open_profile_ports(
             &config,
             0,
@@ -7088,6 +7113,7 @@ mod tests {
     const CUSTOM_SCRIPT_NAME: &str = "cargopit-simled-custom.lua";
     const CUSTOM_EMPTY_SCRIPT_NAME: &str = "cargopit-simled-custom-empty.lua";
     const CUSTOM_INVALID_SCRIPT_NAME: &str = "cargopit-simled-custom-invalid.lua";
+    const CUSTOM_REJECT_SCRIPT_NAME: &str = "cargopit-simled-custom-reject.lua";
     const CUSTOM_MISSING_SCRIPT_NAME: &str = "cargopit-simled-missing.lua";
     const CUSTOM_REPLY_LEDS: i32 = 8;
 
@@ -8981,6 +9007,82 @@ mod tests {
             .notices
             .iter()
             .any(|notice| { notice.message == games::could_not_initialize_message(CLASS_SOUND) }));
+    }
+
+    #[test]
+    #[ignore = "requires an isolated PipeWire session; run tests/manual/shaker-reconnect-isolated.py"]
+    fn isolated_profile_retains_a_missing_sink_until_it_returns() {
+        use cargopit_devices::transport::{PulseOutcome, ShakerEvent};
+        const SINK: &str = "cargopit_profile_reconnect";
+        const RETRY_INTERVAL: u64 = 2_000;
+        const ATTEMPTS: u64 = 100;
+        const WAIT_MS: u64 = 10;
+        assert_eq!(std::env::var("CARGOPIT_ISOLATED_PULSE").as_deref(), Ok("1"));
+        let mut pulse = PulseSession::open();
+        assert_eq!(pulse.outcome(), PulseOutcome::Ready);
+        pulse.enable_sink_retry();
+        let mut device = sound_entry("Engine", None);
+        device.set_str(keys::KEY_DEVID, SINK);
+        device.set_int(keys::KEY_STREAM_VOLUME, 0);
+        let loaded = open_profile_at(
+            &sound_profile(device),
+            0,
+            false,
+            PROBE_OPEN_NS,
+            true,
+            Some(&mut pulse),
+        );
+        assert_eq!(loaded.devices.len(), 1);
+        assert_eq!(loaded.devices.captured_sound(0).unwrap().sink, SINK);
+        let voice = loaded.devices.voices[0].as_ref().unwrap().clone();
+        assert!(!voice.lock().unwrap().connected());
+        assert!(pulse.reconcile_shakers(0).is_empty());
+        let output = std::process::Command::new("pactl")
+            .args([
+                "load-module",
+                "module-null-sink",
+                &format!("sink_name={SINK}"),
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let module = String::from_utf8(output.stdout).unwrap();
+        let mut connected = false;
+        for attempt in 1..=ATTEMPTS {
+            if pulse
+                .reconcile_shakers(attempt * RETRY_INTERVAL)
+                .iter()
+                .any(|event| matches!(event, ShakerEvent::Connected { sink, .. } if sink == SINK))
+            {
+                connected = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(WAIT_MS));
+        }
+        assert!(connected);
+        assert!(voice.lock().unwrap().connected());
+        pulse.disconnect_shakers();
+        assert!(!voice.lock().unwrap().connected());
+        let mut disabled = sound_entry("Engine", None);
+        disabled.set_str(keys::KEY_DEVID, SINK);
+        disabled.set_bool(keys::KEY_ENABLED, false);
+        let skipped = open_profile_at(
+            &sound_profile(disabled),
+            0,
+            false,
+            PROBE_OPEN_NS,
+            true,
+            Some(&mut pulse),
+        );
+        assert!(skipped.devices.is_empty());
+        assert!(pulse
+            .reconcile_shakers(ATTEMPTS * RETRY_INTERVAL)
+            .is_empty());
+        assert!(std::process::Command::new("pactl")
+            .args(["unload-module", module.trim()])
+            .status()
+            .unwrap()
+            .success());
     }
 
     #[test]

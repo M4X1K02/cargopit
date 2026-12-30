@@ -10,5 +10,11 @@ version.workspace = true
 [dependencies]
 cargopit-config = { path = "../cargopit-config" }
 cargopit-devices = { path = "../cargopit-devices" }
+cargopit-haptics = { path = "../cargopit-haptics" }
 libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 simapi-sys = { path = "../simapi-sys" }
+
+[dev-dependencies]
+tempfile = "3"

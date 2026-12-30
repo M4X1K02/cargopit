@@ -1,10 +1,13 @@
 //! Shared cargopit and simd configuration.
 
+pub mod calibration;
+mod clock;
 pub mod config;
 pub mod keys;
 pub mod libconfig;
 pub mod names;
 pub mod paths;
+pub mod shaker_trace;
 pub mod simd_config;
 pub mod tach;
 

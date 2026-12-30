@@ -1,6 +1,7 @@
 use std::fs;
-use std::io::Write;
-use std::path::Path;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{anyhow, Context, Result};
 
@@ -325,23 +326,55 @@ pub fn load_file(path: &Path) -> Result<CargopitConfig> {
     parse_cargopit(&src)
 }
 
+const ATOMIC_TEMP_ATTEMPTS: usize = 128;
+static ATOMIC_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn create_atomic_temp(path: &Path) -> Result<(PathBuf, fs::File)> {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("cfg");
+    for _ in 0..ATOMIC_TEMP_ATTEMPTS {
+        let sequence = ATOMIC_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!(
+            "{}{}-{}-{}",
+            extension,
+            keys::ATOMIC_SAVE_SUFFIX,
+            std::process::id(),
+            sequence
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => return Ok((tmp, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error).with_context(|| format!("create {}", tmp.display())),
+        }
+    }
+    Err(anyhow!(
+        "could not create a unique temporary file for {}",
+        path.display()
+    ))
+}
+
 pub fn atomic_write(path: &Path, contents: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension(format!(
-        "{}{}",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("cfg"),
-        keys::ATOMIC_SAVE_SUFFIX
-    ));
-    {
-        let mut file =
-            fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+    let (tmp, mut file) = create_atomic_temp(path)?;
+    let result = (|| -> Result<()> {
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path).with_context(|| format!("rename {}", tmp.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    fs::rename(&tmp, path).with_context(|| format!("rename {}", tmp.display()))?;
-    Ok(())
+    result
 }
 
 pub fn save_file(path: &Path, config: &CargopitConfig) -> Result<()> {
@@ -360,6 +393,56 @@ pub fn read_raw(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_write_preserves_preexisting_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.json");
+        let old_tmp = dir.path().join("book.json.tmp");
+        fs::write(&old_tmp, "existing input").unwrap();
+        atomic_write(&path, "new book").unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "new book");
+        assert_eq!(fs::read_to_string(old_tmp).unwrap(), "existing input");
+    }
+
+    #[test]
+    fn atomic_write_concurrent_writers_never_share_partial_files() {
+        const WRITERS: usize = 8;
+        const CONTENT_LENGTH: usize = 131_072;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.json");
+        let barrier = std::sync::Barrier::new(WRITERS);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..WRITERS)
+                .map(|index| {
+                    let path = &path;
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        let contents = index.to_string().repeat(CONTENT_LENGTH);
+                        barrier.wait();
+                        atomic_write(path, &contents).unwrap();
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap();
+            }
+        });
+        let contents = fs::read_to_string(&path).unwrap();
+        assert_eq!(contents.len(), CONTENT_LENGTH);
+        assert!(contents.bytes().all(|byte| byte == contents.as_bytes()[0]));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn atomic_write_removes_its_temporary_file_if_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("existing-directory");
+        fs::create_dir(&destination).unwrap();
+        assert!(atomic_write(&destination, "contents").is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(destination.is_dir());
+    }
 
     #[test]
     fn parse_sample_config() {
