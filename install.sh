@@ -677,6 +677,8 @@ resolve_binaries() {
 create_launcher_scripts() {
     log_info "Creating launcher scripts in $BIN_DIR..."
     ensure_writable_dir "$BIN_DIR"
+    install -Dm644 "$CARGOPIT_SRC/tools/distro/debian/dpkg/copyright" \
+        "$INSTALL_DIR/share/licenses/cargopit/copyright"
     resolve_binaries
 
     cat > "$BIN_DIR/start-simd" << EOF

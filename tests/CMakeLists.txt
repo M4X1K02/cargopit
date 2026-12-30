@@ -24,6 +24,8 @@ if (Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/fr_to_filterchain_test.py)
     add_test(NAME seat_sweep_test
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/seat_sweep_test.py)
+    add_test(NAME shaker_capture_comparison_test
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/shaker_capture_comparison_test.py)
 endif()
 
 find_program(BASH_PROGRAM bash)

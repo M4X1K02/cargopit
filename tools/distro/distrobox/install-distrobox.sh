@@ -258,6 +258,7 @@ PACMANCONF_EOF
         echo "cargopit binary was not produced" >&2
         exit 1
     fi
+    sudo install -Dm644 "$CARGOPIT_SRC/tools/distro/debian/dpkg/copyright" /usr/local/share/licenses/cargopit/copyright
     sudo install -Dm755 "$CARGOPIT_SRC/build/cargopit" /usr/local/bin/cargopit
     if [ -x "$CARGOPIT_SRC/build/cargopit-tui" ]; then
         sudo install -Dm755 "$CARGOPIT_SRC/build/cargopit-tui" /usr/local/bin/cargopit-tui

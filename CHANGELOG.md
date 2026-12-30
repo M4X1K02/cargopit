@@ -7,6 +7,19 @@
 - README, AGENTS.md, and `docs/rig-session-plan.md` record Cargopit's scope as the telemetry-to-device gateway and session front door, with companion tools kept outside the tree.
 - The Rig board shows a session checklist for simd, play, live SIMAPI, devices, sinks, groups, udev, and, when needed, the bridge EXE and Boxflat or Oversteer. `b` copies the Steam bridge launch option. `w` opens Boxflat or Oversteer when that wheel is configured.
 - Sound Tune starts with the output device, channel, volume, and effect controls. FPS stays at the end of the list.
+- The ShakeIt bass shaker effect engine in the new `cargopit-haptics`
+  crate: 20 reference effects (ABS, speed, G-force, traction, gear
+  grinding, missed shifts, wing load, touchdown, jump, wheel rumble, …)
+  with offline replay against declared input capabilities, live mixing
+  buses, per-game profiles, and ShakeIt profile import. Play mode stays
+  on the legacy PCM path until migration gates pass.
+- Persistent telemetry calibration, independent of seat-response audio
+  EQ, plus shaker trace types for the TUI monitor.
+- `tools/haptics/compare_captures.py` compares a cargopit replay with a
+  SimHub capture; `tests/shaker_capture_comparison_test.py` runs it in
+  CI against a synthetic capture.
+- The TUI shaker monitor shows live shaker stream activity, and
+  telemetry history graphs plot recent telemetry on the Rig board.
 - Sound streams carry `node.name = cargopit.<Effect>[.<Tyre>]` plus
   `cargopit.effect` / `cargopit.tyre` properties, so Easy Effects, Carla,
   PipeWire filter-chain, or WirePlumber rules can pick them up.

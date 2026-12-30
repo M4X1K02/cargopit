@@ -39,5 +39,6 @@ package() {
   mkdir -p "${pkgdir}/usr/bin/"
   cp "$srcdir/$_reponame"/build/cargopit "${pkgdir}/usr/bin/cargopit"
   cp "$srcdir/$_reponame"/build/cargopit-tui "${pkgdir}/usr/bin/cargopit-tui"
+  install -D -m644 "$srcdir/$_reponame"/tools/distro/debian/dpkg/copyright -t "${pkgdir}/usr/share/licenses/$pkgname"
   install -D -m644 "$srcdir/$_reponame"/LICENSE.rst -t "${pkgdir}/usr/share/licenses/$_reponame"
 }

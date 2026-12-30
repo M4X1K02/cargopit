@@ -49,8 +49,11 @@ install -D -m644 $RPM_BUILD_DIR/cargopit/tools/cargopit.svg \
     $RPM_BUILD_ROOT/usr/share/icons/hicolor/scalable/apps/cargopit.svg
 mkdir -p $RPM_BUILD_ROOT/usr/share/cargopit/conf
 cp -r $RPM_BUILD_DIR/cargopit/conf/. $RPM_BUILD_ROOT/usr/share/cargopit/conf/
+install -D -m644 $RPM_BUILD_DIR/cargopit/tools/distro/debian/dpkg/copyright \
+    $RPM_BUILD_ROOT%{_licensedir}/%{name}/copyright
 
 %files
+%license %{_licensedir}/%{name}/copyright
 /usr/bin/cargopit
 /usr/bin/cargopit-tui
 /usr/share/applications/cargopit.desktop

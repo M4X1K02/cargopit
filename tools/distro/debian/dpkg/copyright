@@ -27,6 +27,20 @@ Comment:
  simapi is GNU LGPL v3.0, https://github.com/Spacefreak18/simapi
  (git submodule src/cargopit/simulatorapi/simapi).
 
+Files: rquickjs (statically linked Cargo dependency)
+Copyright: 2020 Mees Delzenne
+           2025 Rquickjs Contributors
+License: MIT
+Comment: rquickjs 0.12.0, https://github.com/DelSkayn/rquickjs
+
+Files: QuickJS (statically linked via rquickjs-sys)
+Copyright: 2017-2026 Fabrice Bellard
+           2017-2024 Charlie Gordon
+           2023-2026 Ben Noordhuis
+           2023-2026 Saúl Ibarra Corretgé
+License: MIT
+Comment: QuickJS bundled with rquickjs-sys 0.12.2.
+
 Files: packaging/licenses/lua-5.4-LICENSE.txt
 Copyright: 1994-2026 Lua.org, PUC-Rio
 License: MIT
