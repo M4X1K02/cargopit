@@ -97,7 +97,7 @@ const DEFAULT_SEED: u64 = 1;
 const SUSPENSION_CALIBRATED_MAX: f64 = 8.0;
 const TRACE_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Replay {
     pub end_ms: u64,
@@ -521,7 +521,7 @@ impl Location {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
     pub effect: Effect,

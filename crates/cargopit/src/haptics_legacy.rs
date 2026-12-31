@@ -93,7 +93,7 @@ fn open_voice(
     Ok((request, voice))
 }
 
-fn interval(entry: &DeviceEntry) -> u64 {
+pub(crate) fn device_update_interval(entry: &DeviceEntry) -> u64 {
     let raw = entry
         .get_i64(keys::KEY_FPS)
         .unwrap_or(i64::from(keys::FPS_DEFAULT));
@@ -142,7 +142,7 @@ pub fn render_legacy_stream(
                     .map_err(|_| io::Error::other("legacy voice lock poisoned"))?
                     .update(frame.telemetry, &clock);
             }
-            next_tick += interval(entry);
+            next_tick += device_update_interval(entry);
         }
         let next_frame = frames.get(index + 1).map_or(end_ms, |next| next.time_ms);
         let mut end = end_ms

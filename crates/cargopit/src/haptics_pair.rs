@@ -19,7 +19,7 @@ use cargopit_haptics::{
 
 use crate::{
     devices,
-    haptics_legacy::{render_legacy_stream, LegacyFrame},
+    haptics_legacy::{device_update_interval, render_legacy_stream, LegacyFrame},
 };
 
 const MAX_FRAME_AGE_MS: u64 = 100;
@@ -38,6 +38,13 @@ pub struct PairedStream {
     pub request: ShakerRequest,
     pub legacy: Vec<f64>,
     pub candidate: Vec<f64>,
+}
+
+/// Same-format signed 16-bit streams before Pulse applies volume and masks.
+pub struct RawPairedStream {
+    pub request: ShakerRequest,
+    pub legacy: Vec<u8>,
+    pub candidate: Vec<u8>,
 }
 
 /// A fit and verification against modeled stream PCM, not a sink capture or
@@ -240,14 +247,45 @@ fn wav_pcm(wav: &[u8], channels: u16) -> io::Result<&[u8]> {
     Err(invalid("candidate WAV data missing"))
 }
 
+/// Sample the latest fresh source frame at the legacy device's update ticks.
+/// Low-rate devices need independent freshness and detector schedules, which
+/// the replay format does not yet support; reject them instead of inventing
+/// freshness or resetting the candidate between updates.
+fn scheduled_replay(entry: &DeviceEntry, replay: &Replay) -> io::Result<Replay> {
+    let interval = device_update_interval(entry);
+    if interval >= MAX_FRAME_AGE_MS {
+        return Err(invalid(
+            "device update interval is too slow for matched replay",
+        ));
+    }
+    let mut result = replay.clone();
+    result.frames.clear();
+    let mut index = 0;
+    let mut time = 0;
+    while time < replay.end_ms {
+        while index + 1 < replay.frames.len() && replay.frames[index + 1].time_ms <= time {
+            index += 1;
+        }
+        let source = &replay.frames[index];
+        if !source.valid || time - source.time_ms >= MAX_FRAME_AGE_MS {
+            return Err(invalid("device tick has stale or invalid telemetry"));
+        }
+        let mut frame = source.clone();
+        frame.time_ms = time;
+        result.frames.push(frame);
+        time += interval;
+    }
+    Ok(result)
+}
+
 /// Render one explicitly routed effect through both engines on identical input
 /// timestamps. `candidate_sink` must be the same configured sink identity.
-pub fn render_pair(
+pub fn render_pair_raw(
     entry: &DeviceEntry,
     replay: &Replay,
     candidate_sink: &str,
     supports_haptics: bool,
-) -> io::Result<PairedStream> {
+) -> io::Result<RawPairedStream> {
     let effect = validate_replay(entry, replay)?;
     let telemetry: Vec<_> = replay.frames.iter().map(Frame::telemetry).collect();
     let frames: Vec<_> = replay
@@ -275,17 +313,30 @@ pub fn render_pair(
     }
     validate_routes(replay, effect, &capture.request, candidate_sink)?;
     let mut wav = Vec::new();
-    haptics_replay::render(replay, &mut wav)?;
+    haptics_replay::render(&scheduled_replay(entry, replay)?, &mut wav)?;
     let candidate_pcm = wav_pcm(&wav, replay.channels)?;
     if candidate_pcm.len() != legacy_pcm.len() {
         return Err(invalid("legacy and candidate sample counts differ"));
     }
-    let legacy = apply_stream_volume(&capture.request, &legacy_pcm)?;
-    let candidate = apply_stream_volume(&capture.request, candidate_pcm)?;
-    Ok(PairedStream {
+    Ok(RawPairedStream {
         request: capture.request,
-        legacy,
-        candidate,
+        legacy: legacy_pcm,
+        candidate: candidate_pcm.to_vec(),
+    })
+}
+
+/// Render a pair and apply the configured Pulse gain and mask in software.
+pub fn render_pair(
+    entry: &DeviceEntry,
+    replay: &Replay,
+    candidate_sink: &str,
+    supports_haptics: bool,
+) -> io::Result<PairedStream> {
+    let raw = render_pair_raw(entry, replay, candidate_sink, supports_haptics)?;
+    Ok(PairedStream {
+        legacy: apply_stream_volume(&raw.request, &raw.legacy)?,
+        candidate: apply_stream_volume(&raw.request, &raw.candidate)?,
+        request: raw.request,
     })
 }
 
@@ -690,6 +741,15 @@ mod tests {
     #[test]
     fn renders_both_engines_on_matching_timestamps_with_the_same_pulse_mask() {
         let pair = render_pair(&engine(), &replay(), "virtual-sink", true).unwrap();
+        let raw = render_pair_raw(&engine(), &replay(), "virtual-sink", true).unwrap();
+        assert_eq!(
+            pair.legacy,
+            apply_stream_volume(&raw.request, &raw.legacy).unwrap()
+        );
+        assert_eq!(
+            pair.candidate,
+            apply_stream_volume(&raw.request, &raw.candidate).unwrap()
+        );
         assert_eq!(pair.legacy.len(), 80 * 48 * 2);
         assert_eq!(pair.legacy.len(), pair.candidate.len());
         assert_eq!(pair.request.sink, "virtual-sink");
@@ -703,6 +763,29 @@ mod tests {
         let again = render_pair(&engine(), &replay(), "virtual-sink", true).unwrap();
         assert_eq!(pair.legacy, again.legacy);
         assert_eq!(pair.candidate, again.candidate);
+    }
+
+    #[test]
+    fn candidate_receives_latest_frame_at_each_legacy_device_tick() {
+        let replay = replay();
+        let scheduled = scheduled_replay(&engine(), &replay).unwrap();
+        let samples: Vec<_> = scheduled
+            .frames
+            .iter()
+            .map(|frame| (frame.time_ms, frame.rpm.unwrap()))
+            .collect();
+        assert_eq!(
+            samples,
+            [(0, 4000), (16, 4000), (32, 4000), (48, 6000), (64, 6000)]
+        );
+        assert_eq!(replay.frames.len(), 2);
+    }
+
+    #[test]
+    fn rejects_slow_device_cadence_that_cannot_preserve_freshness() {
+        let mut entry = engine();
+        entry.set_int(keys::KEY_FPS, 1);
+        assert!(render_pair_raw(&entry, &replay(), "virtual-sink", true).is_err());
     }
 
     #[test]
@@ -746,13 +829,15 @@ mod tests {
     fn checks_actual_rerender_after_fitting_and_preserves_f64_peaks() {
         let active = [true, true];
         let passed = fit_and_recheck_inner(vec![synthetic_pair(1.0)], &[&active], |trims| {
-            assert_eq!(trims, &[1.0, 0.5]);
+            assert_eq!(trims[0], 1.0);
+            assert!((0.44..0.5).contains(&trims[1]));
             Ok(vec![synthetic_pair(0.5)])
         })
         .unwrap();
         assert_eq!(passed.active_channels, vec![1]);
         assert_eq!(passed.measurements[0].channel, 1);
-        assert_eq!(passed.trims, vec![1.0, 0.5]);
+        assert_eq!(passed.trims[0], 1.0);
+        assert!((0.44..0.5).contains(&passed.trims[1]));
 
         // This difference disappears if modeled samples are converted to f32.
         let error = fit_and_recheck_inner(vec![synthetic_pair(1.0)], &[&active], |_| {
@@ -782,13 +867,27 @@ mod tests {
     }
 
     #[test]
+    fn interior_fit_survives_quantized_rerender_at_peak_boundary() {
+        let active = [true, true];
+        let result = fit_and_recheck_inner(vec![synthetic_pair(1.0)], &[&active], |trims| {
+            let scale = f64::from(i16::MAX);
+            let quantized = (f64::from(trims[1]) * scale).round() / scale;
+            Ok(vec![synthetic_pair(quantized)])
+        })
+        .unwrap();
+        assert!(result.measurements[0].candidate_peak <= result.measurements[0].legacy_peak);
+        assert!(result.measurements[0].rms_delta_db.abs() < 1.0);
+    }
+
+    #[test]
     fn fits_one_trim_across_cases_and_checks_each_rerender() {
         let windows: &[&[bool]] = &[&[true, true], &[true, true]];
         let result = fit_and_recheck_inner(
             vec![synthetic_pair(1.0), synthetic_pair(1.0)],
             windows,
             |trims| {
-                assert_eq!(trims, &[1.0, 0.5]);
+                assert_eq!(trims[0], 1.0);
+                assert!((0.44..0.5).contains(&trims[1]));
                 Ok(vec![synthetic_pair(0.5), synthetic_pair(0.5)])
             },
         )
@@ -840,12 +939,14 @@ mod tests {
             &[&[true, true]],
             vec![event()],
             |trims| {
-                assert_eq!(trims, &[1.0, 0.5]);
+                assert_eq!(trims[0], 1.0);
+                assert!((0.44..0.5).contains(&trims[1]));
                 Ok((vec![synthetic_pair(0.5)], vec![synthetic_pair(0.4)]))
             },
         )
         .unwrap();
-        assert_eq!(result.trims, vec![1.0, 0.5]);
+        assert_eq!(result.trims[0], 1.0);
+        assert!((0.44..0.5).contains(&result.trims[1]));
         let error = fit_and_recheck_events_inner(
             vec![synthetic_pair(1.0)],
             &[&[true, true]],
