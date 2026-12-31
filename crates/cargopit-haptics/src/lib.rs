@@ -5,6 +5,7 @@ pub mod haptics_live_buses;
 pub mod haptics_migration;
 pub mod haptics_pulse_model;
 pub mod haptics_replay;
+pub mod shaker_common;
 pub mod shaker_directional;
 pub mod shaker_effects;
 pub mod shaker_formula;

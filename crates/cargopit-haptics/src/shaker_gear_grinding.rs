@@ -6,10 +6,10 @@
 //! unavailable because the reference percent would divide by zero.
 //! Mapper units require independent verification.
 
+use crate::shaker_common::MAX_FREQUENCY_HZ;
 use crate::shaker_effects::{EffectLevels, LevelShape, ToneCommand};
 
 pub const DEFAULT_FREQUENCY_HZ: f64 = 44.0;
-const MAX_FREQUENCY_HZ: f64 = 20_000.0;
 /// Reference RPM percent that reaches full level.
 const FULL_SCALE_RPM_PERCENT: f64 = 0.8;
 

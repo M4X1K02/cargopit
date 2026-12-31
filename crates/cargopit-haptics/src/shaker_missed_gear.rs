@@ -7,10 +7,10 @@
 //! explicitly. The reference leaves the level unclamped; this detector
 //! clamps it to 0..1. Mapper units require independent verification.
 
+use crate::shaker_common::MAX_FREQUENCY_HZ;
 use crate::shaker_effects::{EffectLevels, LevelShape, ToneCommand};
 
 pub const DEFAULT_FREQUENCY_HZ: f64 = 44.0;
-const MAX_FREQUENCY_HZ: f64 = 20_000.0;
 /// Reference clutch percentage below which a shift attempt counts as missed.
 const CLUTCH_THRESHOLD: f64 = 20.0;
 /// Simapi gear encoding: 1 is neutral.

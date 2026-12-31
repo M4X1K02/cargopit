@@ -22,6 +22,7 @@
 
 use std::time::Duration;
 
+use crate::shaker_common::{MAX_FREQUENCY_HZ, PERCENT_SCALE};
 use crate::shaker_directional::{value, DirectionalValue};
 use crate::shaker_effects::LevelShape;
 
@@ -35,7 +36,6 @@ pub const DEFAULT_MAX_SPEED_PERCENT: f64 = 90.0;
 pub const DEFAULT_CURVATURE: f64 = 50.0;
 /// SetAudioDefaults tone frequency.
 pub const DEFAULT_FREQUENCY_HZ: f64 = 55.0;
-const MAX_FREQUENCY_HZ: f64 = 20_000.0;
 /// Reference adaptive ramp: MaxSpeed grows by at most this per frame.
 const MAX_SPEED_RAMP: f64 = 2.0;
 /// Reference curvature span centers on (101 - Curvature).
@@ -136,7 +136,7 @@ impl SpeedCurving {
             self.max_speed = (self.max_speed + MAX_SPEED_RAMP).min(speed_kmh.max(self.max_speed));
         }
         let max = if settings.auto_max_speed {
-            self.max_speed.max(0.0) * settings.max_speed_percent / 100.0
+            self.max_speed.max(0.0) * settings.max_speed_percent / PERCENT_SCALE
         } else {
             settings.high_speed
         };

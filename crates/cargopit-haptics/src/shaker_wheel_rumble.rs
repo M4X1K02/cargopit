@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use simapi_sys::WHEEL_COUNT;
 
+use crate::shaker_common::{MAX_FREQUENCY_HZ, PERCENT_SCALE};
 use crate::shaker_directional::{value, DirectionalValue};
 use crate::shaker_effects::LevelShape;
 
@@ -25,7 +26,6 @@ pub const DEFAULT_RAMP_DOWN_DELAY_MS: f64 = 1000.0;
 pub const DEFAULT_RAMP_DOWN_TO: f64 = 25.0;
 pub const DEFAULT_LOCALIZATION: f64 = 50.0;
 pub const DEFAULT_FREQUENCY_HZ: f64 = 44.0;
-const MAX_FREQUENCY_HZ: f64 = 20_000.0;
 /// Reference ramp span adds a fixed 500 ms window to the configured delay.
 const RAMP_WINDOW_MS: f64 = 500.0;
 
@@ -171,7 +171,7 @@ impl WheelRumble {
         let values = self.wheel_values(&sample, now, settings);
         // Each corner keeps its own wheel at full weight and the others
         // attenuated by the localization setting.
-        let other_weight = 1.0 - settings.localization / 100.0;
+        let other_weight = 1.0 - settings.localization / PERCENT_SCALE;
         let corners = std::array::from_fn(|index| {
             let others = values
                 .iter()
@@ -226,7 +226,8 @@ impl WheelRumble {
         let elapsed_ms = now.saturating_sub(since).as_millis() as f64;
         let span = settings.ramp_down_delay + RAMP_WINDOW_MS;
         let offset = ((RAMP_WINDOW_MS + elapsed_ms) / span).clamp(0.0, 1.0);
-        (1.0 - offset) * (1.0 - settings.ramp_down_to / 100.0) + settings.ramp_down_to / 100.0
+        (1.0 - offset) * (1.0 - settings.ramp_down_to / PERCENT_SCALE)
+            + settings.ramp_down_to / PERCENT_SCALE
     }
 
     fn clear(&mut self) -> WheelRumbleOutput {
