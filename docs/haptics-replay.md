@@ -160,4 +160,25 @@ All candidate routes and imported formulas remain disabled, including mapped rou
 
 `cargopit haptics migrate --check [--config config-file]` currently performs a read-only configuration preflight and prints a JSON report. It reports legacy sound devices, effective route metadata and known blockers; it does not render comparison cases or authorize migration. A blocked profile makes the command exit unsuccessfully. A profile with no active shakers is reported separately and is not an eligible upgrade. Without `--config`, the command reads the normal configuration path. `--apply` and rollback are not implemented.
 
+For a manual, virtual-sink investigation, export a matched legacy/candidate pair for one enabled Sound entry and one explicitly routed replay effect:
+
+```sh
+cargo run -p cargopit --example shaker_pair -- CONFIG PROFILE_INDEX DEVICE_INDEX REPLAY_JSON SUPPORTS_HAPTICS NEW_PAIR_DIR
+python3 tests/manual/shaker-pair-sink-isolated.py NEW_PAIR_DIR NEW_REPORT_DIR
+```
+
+`SUPPORTS_HAPTICS` is `true` or `false` and must match the source simulator's capability; the exporter does not infer or verify it. The exporter uses the configuration's sink identity to validate the paired routes; it does not open that sink. It writes signed 16-bit, 48 kHz PCM before Pulse stream gain and channel masking. The second command starts a private PipeWire/Pulse server and null sink, applies the configured stream volume and channel mask, and captures the two streams separately. It requires `dbus-run-session`, PipeWire, WirePlumber, `pactl`, `paplay` and `parec`; the current experiment supports mono and stereo only. It adds a synchronization marker to the private sink and records its monitor, without playing to the configured hardware sink.
+
+Both engines receive the latest source sample at the legacy device's configured update ticks. The comparison rejects stale inputs and device intervals of 100 ms or more because replay cannot represent the independent freshness and detector schedules needed for those rates. This models a future live adapter using the same cadence; it does not validate that adapter.
+
+To fit and re-render several independently chosen cases against the offline Pulse gain model:
+
+```sh
+cargo run -p cargopit --example shaker_fit -- CONFIG PROFILE_INDEX DEVICE_INDEX SUPPORTS_HAPTICS RMS_THRESHOLD WINDOW_MS CASE_JSON... [--new-event LEGACY_SYNTHETIC_JSON CANDIDATE_EVENT_JSON]...
+```
+
+The caller chooses the activity threshold and window duration. The tool selects windows where any legacy channel exceeds that RMS threshold, then checks the aggregate RMS of the selected samples and the full-case peak independently for each active output channel. It fits shared trims across the cases and checks the actual re-rendered output. Each optional `--new-event` pair limits the candidate event's peak against a caller-supplied synthetic legacy replay of the same effect and route, without imposing an RMS target on that event. The caller must establish that the synthetic ceiling is appropriate; the tool cannot establish event correspondence. The report is explicitly model-only and cannot authorize migration. Supply representative cases and synthetic event ceilings. Silence, missing baselines and incompatible cases fail closed.
+
+The report compares peaks over the full capture and RMS over 100 ms windows where the legacy monitor exceeds 0.001 RMS. It also counts windows where both streams or only one stream exceed that threshold. Marker alignment is approximate; the threshold and window counts describe this investigation, not verified event timing. Select representative, fresh input cases independently, fit trims on separate cases and re-render them before drawing conclusions. A single mixed digital monitor or a virtual sink cannot establish physical output, combined-effect behavior, all per-channel gates, synthetic event ceilings or migration eligibility. Telemetry snapshots collected without an atomic source can contain torn frames, and unverified mapper capabilities or units remain unverified in replay.
+
 For aligned, single-tone reference captures, `python3 tools/haptics/compare_captures.py reference.wav candidate.wav --reference-channel 0 --candidate-channel 1 --tick-ms 10 --threshold 0.1` compares event onset and release within one tick and estimates each event's carrier from zero crossings (1 Hz tolerance). Inputs must have the same rate and duration and use uncompressed 16-bit PCM. The threshold is a caller-selected normalized per-tick RMS level; choose it from the capture's noise floor and inspect event boundaries. Silent channels, insufficient crossings, mismatched event counts and incompatible files are rejected. This method assumes a reasonably clean, approximately constant single carrier: noise, mixed tones, sweeps, filtering, resampling, or a poor threshold can make its measurements misleading. It does not measure rendered peak equivalence, validate the alignment, or authorize migration. No reference capture has been validated by the synthetic tests.
