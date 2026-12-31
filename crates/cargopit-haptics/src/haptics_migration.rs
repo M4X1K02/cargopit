@@ -7,6 +7,53 @@
 const MIN_RMS_RATIO: f64 = 0.891_250_938_133_745_6;
 const MAX_RMS_RATIO: f64 = 1.122_018_454_301_963_3;
 
+/// Select complete and final partial windows in which any channel's RMS is
+/// above the supplied threshold. The returned mask has one value per PCM frame.
+/// This describes activity only; callers still choose representative cases.
+pub fn active_windows(
+    interleaved: &[f64],
+    channels: usize,
+    window_frames: usize,
+    rms_threshold: f64,
+) -> Option<Vec<bool>> {
+    if channels == 0
+        || window_frames == 0
+        || !interleaved.len().is_multiple_of(channels)
+        || !rms_threshold.is_finite()
+        || !(0.0..=1.0).contains(&rms_threshold)
+        || interleaved
+            .iter()
+            .any(|sample| !sample.is_finite() || sample.abs() > 1.0)
+    {
+        return None;
+    }
+    let frames = interleaved.len() / channels;
+    let mut mask = vec![false; frames];
+    for (index, selected) in mask.chunks_mut(window_frames).enumerate() {
+        let start = index * window_frames * channels;
+        let samples = &interleaved[start..start + selected.len() * channels];
+        selected.fill(window_active(
+            samples,
+            channels,
+            selected.len(),
+            rms_threshold,
+        ));
+    }
+    Some(mask)
+}
+
+fn window_active(samples: &[f64], channels: usize, frames: usize, threshold: f64) -> bool {
+    (0..channels).any(|channel| {
+        let power: f64 = samples
+            .iter()
+            .skip(channel)
+            .step_by(channels)
+            .map(|sample| sample * sample)
+            .sum();
+        (power / frames as f64).sqrt() > threshold
+    })
+}
+
 /// A matched channel of normalized PCM in [-1, 1]. The mask selects active
 /// RMS samples; the peak ceiling applies to the whole case.
 pub struct ChannelCase<'a> {
@@ -103,7 +150,7 @@ pub fn verify_rendered(
 }
 
 /// Fit one nonnegative trim per channel, shared by every case. A match must
-/// be within 1 dB RMS in every active window and must not exceed the legacy
+/// be within 1 dB RMS over each case's selected samples and must not exceed the legacy
 /// maximum absolute sample in any case. Missing/silent baselines block the
 /// result instead of treating muting a new event as migration eligibility.
 pub fn fit_channel_trims(cases: &[ValidationCase<'_>]) -> Result<Vec<f64>, GateFailure> {
@@ -140,7 +187,10 @@ pub fn fit_channel_trims_with_ceilings(
         if bounds.lower > bounds.upper {
             return Err(GateFailure::Infeasible { channel });
         }
-        trims.push(bounds.upper);
+        // The modeled limits are inclusive, but the eventual renderer uses
+        // quantized samples. Prefer the interior so rounding at either limit
+        // does not needlessly reject an otherwise feasible fit.
+        trims.push(bounds.lower + (bounds.upper - bounds.lower) / 2.0);
     }
     Ok(trims)
 }
@@ -281,6 +331,20 @@ fn measure(input: &ChannelCase<'_>, case: usize, channel: usize) -> Result<Measu
 mod tests {
     use super::*;
 
+    #[test]
+    fn active_windows_include_any_channel_and_the_last_partial_window() {
+        let pcm = [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.25, 0.0];
+        assert_eq!(
+            active_windows(&pcm, 2, 2, 0.1).unwrap(),
+            [false, false, true, true, true]
+        );
+        assert!(active_windows(&pcm, 0, 2, 0.1).is_none());
+        assert!(active_windows(&pcm, 2, 0, 0.1).is_none());
+        assert!(active_windows(&pcm[..9], 2, 2, 0.1).is_none());
+        assert!(active_windows(&[f64::NAN], 1, 1, 0.1).is_none());
+        assert!(active_windows(&pcm, 2, 2, f64::NAN).is_none());
+    }
+
     fn channel<'a>(legacy: &'a [f64], candidate: &'a [f64], active: &'a [bool]) -> ChannelCase<'a> {
         ChannelCase {
             legacy,
@@ -334,8 +398,8 @@ mod tests {
             ValidationCase { channels: &b },
         ])
         .unwrap();
-        assert!((trims[0] - 0.5).abs() < 1e-6);
-        assert!((trims[1] - 0.8).abs() < 1e-6);
+        assert!(trims[0] < 0.5 && trims[0] > 0.5 * MIN_RMS_RATIO);
+        assert!(trims[1] < 0.8 && trims[1] > 0.8 * MIN_RMS_RATIO);
     }
 
     #[test]
@@ -350,10 +414,8 @@ mod tests {
         let ceilings = [CeilingCase {
             channels: &synthetic,
         }];
-        assert_eq!(
-            fit_channel_trims_with_ceilings(&cases, &ceilings),
-            Ok(vec![0.5])
-        );
+        let trim = fit_channel_trims_with_ceilings(&cases, &ceilings).unwrap()[0];
+        assert!(trim < 0.5 && trim > 0.5 * MIN_RMS_RATIO);
         let rendered = [CeilingChannel {
             synthetic_legacy: &[0.4, -0.3, 0.1],
             candidate: &[0.0, -0.4],
@@ -417,10 +479,9 @@ mod tests {
             synthetic_legacy: &[0.5],
             candidate: &[0.0],
         }];
-        assert_eq!(
-            fit_channel_trims_with_ceilings(&cases, &[CeilingCase { channels: &silent }]),
-            Ok(vec![0.5])
-        );
+        let trim = fit_channel_trims_with_ceilings(&cases, &[CeilingCase { channels: &silent }])
+            .unwrap()[0];
+        assert!(trim < 0.5 && trim > 0.5 * MIN_RMS_RATIO);
         assert_eq!(
             fit_channel_trims_with_ceilings(&cases, &[CeilingCase { channels: &[] }]),
             Err(GateFailure::ChannelCountMismatch { case: 1 })
@@ -455,10 +516,8 @@ mod tests {
     fn accepts_phase_shift_when_rms_and_peaks_match() {
         let active = [true, true];
         let shifted = [channel(&[0.5, 0.0], &[0.0, 0.5], &active)];
-        assert_eq!(
-            fit_channel_trims(&[ValidationCase { channels: &shifted }]),
-            Ok(vec![1.0])
-        );
+        let trim = fit_channel_trims(&[ValidationCase { channels: &shifted }]).unwrap()[0];
+        assert!(trim < 1.0 && trim > MIN_RMS_RATIO);
     }
 
     #[test]
@@ -467,7 +526,7 @@ mod tests {
         let case = [channel(&[0.6, -0.6], &[0.2, -0.2], &active)];
         let trims = fit_channel_trims(&[ValidationCase { channels: &case }]).unwrap();
         assert!(trims[0] > 1.0);
-        assert!((trims[0] - 3.0).abs() < 1e-6);
+        assert!(trims[0] < 3.0 && trims[0] > 3.0 * MIN_RMS_RATIO);
         assert!(trims[0] * 0.2 <= 0.6);
     }
 
