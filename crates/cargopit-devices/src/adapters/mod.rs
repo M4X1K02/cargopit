@@ -775,8 +775,6 @@ fn slog_name(value: Option<&str>) -> &str {
     value.unwrap_or(messages::DEVICE_NAME_MISSING)
 }
 
-#[allow(clippy::too_many_arguments)]
-
 fn consider_closed(entry: &DeviceEntry, slot: i32, disable_audio: bool) -> Considered {
     if let Some(skip) = device_skip(entry, disable_audio) {
         return skipped(Vec::new(), skip, slot);
@@ -797,7 +795,7 @@ fn unopened(notices: Vec<InitNotice>) -> Considered {
 
 fn skipped(setup_notices: Vec<InitNotice>, skip: DeviceSkip, slot: i32) -> Considered {
     Considered {
-        setup_notices: setup_notices,
+        setup_notices,
         notices: vec![notice(Level::Info, skip_message(skip, slot))],
         opened: None,
     }
@@ -805,7 +803,7 @@ fn skipped(setup_notices: Vec<InitNotice>, skip: DeviceSkip, slot: i32) -> Consi
 
 fn setup_only(setup_notices: Vec<InitNotice>) -> Considered {
     Considered {
-        setup_notices: setup_notices,
+        setup_notices,
         notices: Vec::new(),
         opened: None,
     }
