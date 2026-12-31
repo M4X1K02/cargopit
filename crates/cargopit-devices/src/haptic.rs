@@ -967,3 +967,9 @@ mod tests {
         assert_eq!(played.traces.last(), Some(&HapticTrace::Lock(played.value)));
     }
 }
+
+pub fn device_needs_tyre_diameter(effect: i32) -> bool {
+    effect == cargopit_config::names::EFFECT_TYRE_LOCK
+        || effect == cargopit_config::names::EFFECT_TYRE_SLIP
+        || effect == cargopit_config::names::EFFECT_ABS
+}

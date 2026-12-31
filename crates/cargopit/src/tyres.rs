@@ -5,6 +5,7 @@ use std::path::Path;
 use cargopit_config::keys::{
     KEY_CAR, KEY_CARS, KEY_SIM, KEY_TYRE0, KEY_TYRE1, KEY_TYRE2, KEY_TYRE3,
 };
+#[cfg(test)]
 use cargopit_config::names::{EFFECT_ABS, EFFECT_TYRE_LOCK, EFFECT_TYRE_SLIP};
 use cargopit_config::{parse, render, Value};
 use cargopit_devices::haptic::{has_tyre_diameter, measure_tyre_diameter};
@@ -52,9 +53,7 @@ pub struct TyreCheck {
     pub notices: Vec<(Level, String)>,
 }
 
-pub fn device_needs_tyre_diameter(effect: i32) -> bool {
-    effect == EFFECT_TYRE_LOCK || effect == EFFECT_TYRE_SLIP || effect == EFFECT_ABS
-}
+pub use cargopit_devices::haptic::device_needs_tyre_diameter;
 
 pub fn sim_needs_tyre_diameter(need: &TyreSimNeed) -> bool {
     if need.calculates_diameter || !need.supports_haptics || need.calculates_slip {

@@ -18,3 +18,17 @@ pub use haptic::{
 };
 pub use lua_host::{LuaHost, LuaLedLevel, LuaLedLog, LuaLedMode};
 pub use transport::{FakeHid, FakePulse, FakeSerial, FakeSysfs, TransportError};
+
+pub fn clamp_fps(fps: i32) -> u32 {
+    if fps < cargopit_config::keys::FPS_MIN {
+        return cargopit_config::keys::FPS_MIN as u32;
+    }
+    if fps > cargopit_config::keys::FPS_MAX {
+        return cargopit_config::keys::FPS_MAX as u32;
+    }
+    fps as u32
+}
+
+pub mod adapters;
+pub mod notices;
+pub mod sound_host;
