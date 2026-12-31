@@ -1,5 +1,6 @@
 //! Due-time scheduler. Equal deadlines run in config order.
 
+#[cfg(test)]
 use cargopit_config::keys;
 use cargopit_devices::tick_interval_ms;
 
@@ -111,15 +112,7 @@ impl Default for Scheduler {
     }
 }
 
-pub fn clamp_fps(fps: i32) -> u32 {
-    if fps < keys::FPS_MIN {
-        return keys::FPS_MIN as u32;
-    }
-    if fps > keys::FPS_MAX {
-        return keys::FPS_MAX as u32;
-    }
-    fps as u32
-}
+pub use cargopit_devices::clamp_fps;
 
 fn missed_periods(due_ms: u64, period_ms: u64, now_ms: u64) -> u64 {
     if period_ms < PERIOD_DIVISOR_MIN {

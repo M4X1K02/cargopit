@@ -6,12 +6,6 @@ use std::path::{Path, PathBuf};
 
 use cargopit_devices::clock::WallStamp;
 
-pub const TAG_INFO: &str = "info";
-pub const TAG_WARN: &str = "warn";
-pub const TAG_DEBUG: &str = "debug";
-pub const TAG_ERROR: &str = "error";
-pub const TAG_TRACE: &str = "trace";
-pub const TAG_FATAL: &str = "fatal";
 pub const DEFAULT_LOG_STEM: &str = "cargopit.log";
 const VERBOSITY_DEBUG: u8 = 1;
 const VERBOSITY_TRACE: u8 = 2;
@@ -24,45 +18,26 @@ const COLOR_MAGENTA: &str = "\x1b[35m";
 const COLOR_CYAN: &str = "\x1b[36m";
 const LOG_EXTENSION: &str = "log";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Level {
-    Info,
-    Warn,
-    Debug,
-    Error,
-    Trace,
-    Fatal,
+pub use cargopit_devices::notices::{
+    Level, TAG_DEBUG, TAG_ERROR, TAG_FATAL, TAG_INFO, TAG_TRACE, TAG_WARN,
+};
+
+fn enabled(level: Level, verbosity: u8) -> bool {
+    match level {
+        Level::Debug => verbosity >= VERBOSITY_DEBUG,
+        Level::Trace => verbosity >= VERBOSITY_TRACE,
+        _ => true,
+    }
 }
 
-impl Level {
-    pub fn tag(self) -> &'static str {
-        match self {
-            Self::Info => TAG_INFO,
-            Self::Warn => TAG_WARN,
-            Self::Debug => TAG_DEBUG,
-            Self::Error => TAG_ERROR,
-            Self::Trace => TAG_TRACE,
-            Self::Fatal => TAG_FATAL,
-        }
-    }
-
-    fn enabled(self, verbosity: u8) -> bool {
-        match self {
-            Self::Debug => verbosity >= VERBOSITY_DEBUG,
-            Self::Trace => verbosity >= VERBOSITY_TRACE,
-            _ => true,
-        }
-    }
-
-    fn color(self) -> &'static str {
-        match self {
-            Self::Info => COLOR_GREEN,
-            Self::Warn => COLOR_YELLOW,
-            Self::Debug => COLOR_BLUE,
-            Self::Error => COLOR_RED,
-            Self::Trace => COLOR_CYAN,
-            Self::Fatal => COLOR_MAGENTA,
-        }
+fn color(level: Level) -> &'static str {
+    match level {
+        Level::Info => COLOR_GREEN,
+        Level::Warn => COLOR_YELLOW,
+        Level::Debug => COLOR_BLUE,
+        Level::Error => COLOR_RED,
+        Level::Trace => COLOR_CYAN,
+        Level::Fatal => COLOR_MAGENTA,
     }
 }
 
@@ -71,7 +46,7 @@ pub fn format_line(level: Level, message: &str) -> String {
 }
 
 pub fn emit(verbosity: u8, level: Level, message: &str, stamp: &WallStamp) -> Option<String> {
-    if !level.enabled(verbosity) {
+    if !enabled(level, verbosity) {
         return None;
     }
     Some(format_record(level, message, stamp))
@@ -112,7 +87,7 @@ fn format_record(level: Level, message: &str, stamp: &WallStamp) -> String {
         stamp.minute,
         stamp.second,
         stamp.millis,
-        level.color(),
+        color(level),
         level.tag()
     )
 }

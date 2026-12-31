@@ -20,11 +20,11 @@ for attempt in {1..100}; do
     if pactl info >/dev/null 2>&1; then
         cargo test -p cargopit-devices "$CARGOPIT_ISOLATED_TEST" -- --ignored --exact --nocapture
         cargo test -p cargopit-devices transport::tests::isolated_mixed_playback_reconnects_to_configured_sink -- --ignored --exact --nocapture
-        cargo test -p cargopit haptics_replay::live::tests::isolated_live_mix_renders_through_pulse -- --ignored --exact --nocapture
-        cargo test -p cargopit haptics_live_buses::tests::isolated_buses_reconcile_independently -- --ignored --exact --nocapture
+        cargo test -p cargopit-haptics haptics_replay::live::tests::isolated_live_mix_renders_through_pulse -- --ignored --exact --nocapture
+        cargo test -p cargopit-haptics haptics_live_buses::tests::isolated_buses_reconcile_independently -- --ignored --exact --nocapture
         pactl load-module module-null-sink sink_name=cargopit_isolated_playback >/dev/null
         CARGOPIT_TEST_SINK=cargopit_isolated_playback cargo test -p cargopit-devices shaker_stream_ -- --ignored --nocapture
-        cargo test -p cargopit devices::tests::isolated_profile_retains_a_missing_sink_until_it_returns -- --ignored --exact --nocapture
+        cargo test -p cargopit-devices adapters::tests::isolated_profile_retains_a_missing_sink_until_it_returns -- --ignored --exact --nocapture
         exit
     fi
     sleep 0.1
