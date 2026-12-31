@@ -1,12 +1,12 @@
 //! Provisional directional G-force effect. Input is explicitly supplied in g units.
 //! Mapper support and its sign conventions require independent verification.
 
+use crate::shaker_common::MAX_FREQUENCY_HZ;
 use crate::shaker_directional::{value, DirectionalOutput};
 use crate::shaker_effects::LevelShape;
 
 pub const DEFAULT_FULL_SCALE_G: f64 = 2.0;
 pub const DEFAULT_FREQUENCY_HZ: f64 = 50.0;
-const MAX_FREQUENCY_HZ: f64 = 20_000.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GForceSettings {

@@ -3,12 +3,12 @@
 
 use std::time::Duration;
 
+use crate::shaker_common::MAX_FREQUENCY_HZ;
 use crate::shaker_effects::{EffectLevels, LevelShape, PeakHold, ToneCommand};
 
 pub const DEFAULT_THRESHOLD_MPS: f64 = 1.0;
 pub const DEFAULT_FULL_SCALE_MPS: f64 = 5.0;
 pub const DEFAULT_FREQUENCY_HZ: f64 = 50.0;
-const MAX_FREQUENCY_HZ: f64 = 20_000.0;
 const HOLD: Duration = Duration::from_millis(80);
 
 #[derive(Clone, Copy, Debug)]

@@ -185,289 +185,96 @@ pub struct ReplayShaping {
     pub speed_curving: ReplayShape,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReplaySpeed {
-    pub min_kmh: f64,
-    pub max_kmh: f64,
-    pub frequency_hz: f64,
-}
-
-impl Default for ReplaySpeed {
-    fn default() -> Self {
-        let settings = SpeedSettings::default();
-        Self {
-            min_kmh: settings.min_kmh,
-            max_kmh: settings.max_kmh,
-            frequency_hz: settings.frequency_hz,
+macro_rules! replay_config {
+    ($name:ident -> $settings:ident { $($field:ident : $ty:ty),* $(,)? }) => {
+        #[derive(Clone, Copy, Debug, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct $name {
+            $(
+                pub $field: $ty,
+            )*
         }
-    }
-}
 
-impl From<ReplaySpeed> for SpeedSettings {
-    fn from(value: ReplaySpeed) -> Self {
-        Self {
-            min_kmh: value.min_kmh,
-            max_kmh: value.max_kmh,
-            frequency_hz: value.frequency_hz,
+        impl Default for $name {
+            fn default() -> Self {
+                let settings = $settings::default();
+                Self {
+                    $(
+                        $field: settings.$field,
+                    )*
+                }
+            }
         }
-    }
-}
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReplayGForce {
-    pub full_scale_g: f64,
-    pub frequency_hz: f64,
-}
-
-impl Default for ReplayGForce {
-    fn default() -> Self {
-        let settings = GForceSettings::default();
-        Self {
-            full_scale_g: settings.full_scale_g,
-            frequency_hz: settings.frequency_hz,
+        impl From<$name> for $settings {
+            fn from(value: $name) -> Self {
+                Self {
+                    $(
+                        $field: value.$field,
+                    )*
+                }
+            }
         }
-    }
+    };
 }
 
-impl From<ReplayGForce> for GForceSettings {
-    fn from(value: ReplayGForce) -> Self {
-        Self {
-            full_scale_g: value.full_scale_g,
-            frequency_hz: value.frequency_hz,
-        }
-    }
-}
+replay_config!(ReplaySpeed -> SpeedSettings {
+    min_kmh: f64,
+    max_kmh: f64,
+    frequency_hz: f64,
+});
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReplayImpact {
-    pub threshold_mps: f64,
-    pub full_scale_mps: f64,
-    pub frequency_hz: f64,
-}
+replay_config!(ReplayGForce -> GForceSettings {
+    full_scale_g: f64,
+    frequency_hz: f64,
+});
 
-impl Default for ReplayImpact {
-    fn default() -> Self {
-        let settings = ImpactSettings::default();
-        Self {
-            threshold_mps: settings.threshold_mps,
-            full_scale_mps: settings.full_scale_mps,
-            frequency_hz: settings.frequency_hz,
-        }
-    }
-}
+replay_config!(ReplayImpact -> ImpactSettings {
+    threshold_mps: f64,
+    full_scale_mps: f64,
+    frequency_hz: f64,
+});
 
-impl From<ReplayImpact> for ImpactSettings {
-    fn from(value: ReplayImpact) -> Self {
-        Self {
-            threshold_mps: value.threshold_mps,
-            full_scale_mps: value.full_scale_mps,
-            frequency_hz: value.frequency_hz,
-        }
-    }
-}
+replay_config!(ReplayWingLoad -> WingLoadSettings {
+    sensitivity: f64,
+    frequency_hz: f64,
+});
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReplayWingLoad {
-    pub sensitivity: f64,
-    pub frequency_hz: f64,
-}
+replay_config!(ReplayTouchdown -> TouchdownSettings {
+    frequency_hz: f64,
+});
 
-impl Default for ReplayWingLoad {
-    fn default() -> Self {
-        let settings = WingLoadSettings::default();
-        Self {
-            sensitivity: settings.sensitivity,
-            frequency_hz: settings.frequency_hz,
-        }
-    }
-}
+replay_config!(ReplayJump -> JumpSettings {
+    full_scale_force: f64,
+    frequency_hz: f64,
+});
 
-impl From<ReplayWingLoad> for WingLoadSettings {
-    fn from(value: ReplayWingLoad) -> Self {
-        Self {
-            sensitivity: value.sensitivity,
-            frequency_hz: value.frequency_hz,
-        }
-    }
-}
+replay_config!(ReplayGearGrinding -> GearGrindingSettings {
+    frequency_hz: f64,
+});
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReplayTouchdown {
-    pub frequency_hz: f64,
-}
+replay_config!(ReplayMissedGear -> MissedGearSettings {
+    frequency_hz: f64,
+});
 
-impl Default for ReplayTouchdown {
-    fn default() -> Self {
-        let settings = TouchdownSettings::default();
-        Self {
-            frequency_hz: settings.frequency_hz,
-        }
-    }
-}
+replay_config!(ReplayWheelRumble -> WheelRumbleSettings {
+    max_effect_speed: f64,
+    ramp_down_delay: f64,
+    ramp_down_to: f64,
+    use_vibration_ramp_down: bool,
+    localization: f64,
+    frequency_hz: f64,
+});
 
-impl From<ReplayTouchdown> for TouchdownSettings {
-    fn from(value: ReplayTouchdown) -> Self {
-        Self {
-            frequency_hz: value.frequency_hz,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReplayJump {
-    pub full_scale_force: f64,
-    pub frequency_hz: f64,
-}
-
-impl Default for ReplayJump {
-    fn default() -> Self {
-        let settings = JumpSettings::default();
-        Self {
-            full_scale_force: settings.full_scale_force,
-            frequency_hz: settings.frequency_hz,
-        }
-    }
-}
-
-impl From<ReplayJump> for JumpSettings {
-    fn from(value: ReplayJump) -> Self {
-        Self {
-            full_scale_force: value.full_scale_force,
-            frequency_hz: value.frequency_hz,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReplayGearGrinding {
-    pub frequency_hz: f64,
-}
-
-impl Default for ReplayGearGrinding {
-    fn default() -> Self {
-        let settings = GearGrindingSettings::default();
-        Self {
-            frequency_hz: settings.frequency_hz,
-        }
-    }
-}
-
-impl From<ReplayGearGrinding> for GearGrindingSettings {
-    fn from(value: ReplayGearGrinding) -> Self {
-        Self {
-            frequency_hz: value.frequency_hz,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReplayMissedGear {
-    pub frequency_hz: f64,
-}
-
-impl Default for ReplayMissedGear {
-    fn default() -> Self {
-        let settings = MissedGearSettings::default();
-        Self {
-            frequency_hz: settings.frequency_hz,
-        }
-    }
-}
-
-impl From<ReplayMissedGear> for MissedGearSettings {
-    fn from(value: ReplayMissedGear) -> Self {
-        Self {
-            frequency_hz: value.frequency_hz,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReplayWheelRumble {
-    pub max_effect_speed: f64,
-    pub ramp_down_delay: f64,
-    pub ramp_down_to: f64,
-    pub use_vibration_ramp_down: bool,
-    pub localization: f64,
-    pub frequency_hz: f64,
-}
-
-impl Default for ReplayWheelRumble {
-    fn default() -> Self {
-        let settings = WheelRumbleSettings::default();
-        Self {
-            max_effect_speed: settings.max_effect_speed,
-            ramp_down_delay: settings.ramp_down_delay,
-            ramp_down_to: settings.ramp_down_to,
-            use_vibration_ramp_down: settings.use_vibration_ramp_down,
-            localization: settings.localization,
-            frequency_hz: settings.frequency_hz,
-        }
-    }
-}
-
-impl From<ReplayWheelRumble> for WheelRumbleSettings {
-    fn from(value: ReplayWheelRumble) -> Self {
-        Self {
-            max_effect_speed: value.max_effect_speed,
-            ramp_down_delay: value.ramp_down_delay,
-            ramp_down_to: value.ramp_down_to,
-            use_vibration_ramp_down: value.use_vibration_ramp_down,
-            localization: value.localization,
-            frequency_hz: value.frequency_hz,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ReplaySpeedCurving {
-    pub low_speed: f64,
-    pub high_speed: f64,
-    pub auto_max_speed: bool,
-    pub max_speed_percent: f64,
-    pub only_in_turns: bool,
-    pub curvature: f64,
-    pub frequency_hz: f64,
-}
-
-impl Default for ReplaySpeedCurving {
-    fn default() -> Self {
-        let settings = SpeedCurvingSettings::default();
-        Self {
-            low_speed: settings.low_speed,
-            high_speed: settings.high_speed,
-            auto_max_speed: settings.auto_max_speed,
-            max_speed_percent: settings.max_speed_percent,
-            only_in_turns: settings.only_in_turns,
-            curvature: settings.curvature,
-            frequency_hz: settings.frequency_hz,
-        }
-    }
-}
-
-impl From<ReplaySpeedCurving> for SpeedCurvingSettings {
-    fn from(value: ReplaySpeedCurving) -> Self {
-        Self {
-            low_speed: value.low_speed,
-            high_speed: value.high_speed,
-            auto_max_speed: value.auto_max_speed,
-            max_speed_percent: value.max_speed_percent,
-            only_in_turns: value.only_in_turns,
-            curvature: value.curvature,
-            frequency_hz: value.frequency_hz,
-        }
-    }
-}
+replay_config!(ReplaySpeedCurving -> SpeedCurvingSettings {
+    low_speed: f64,
+    high_speed: f64,
+    auto_max_speed: bool,
+    max_speed_percent: f64,
+    only_in_turns: bool,
+    curvature: f64,
+    frequency_hz: f64,
+});
 
 impl ReplayShaping {
     fn compile(&self) -> Result<ReferenceShapes, &'static str> {

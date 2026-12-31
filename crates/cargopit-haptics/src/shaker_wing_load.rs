@@ -4,11 +4,11 @@
 //! normalized against max = 150 - sensitivity / 100 * 150, then squared.
 //! Mapper units and the capability gates require independent verification.
 
+use crate::shaker_common::{MAX_FREQUENCY_HZ, PERCENT_SCALE};
 use crate::shaker_effects::{EffectLevels, LevelShape, ToneCommand};
 
 pub const DEFAULT_SENSITIVITY: f64 = 50.0;
 pub const DEFAULT_FREQUENCY_HZ: f64 = 50.0;
-const MAX_FREQUENCY_HZ: f64 = 20_000.0;
 /// Reference scale factor before sensitivity reduction.
 const LOAD_RANGE: f64 = 150.0;
 
@@ -58,7 +58,7 @@ pub fn wing_load(
         return WingLoadOutput::default();
     }
     let value = (pitch * 2.0).hypot(roll / 2.0);
-    let max = LOAD_RANGE - settings.sensitivity / 100.0 * LOAD_RANGE;
+    let max = LOAD_RANGE - settings.sensitivity / PERCENT_SCALE * LOAD_RANGE;
     // Deviation: sensitivity 100 collapses the reference range to zero, where
     // the reference divides by zero. Any load then reads full scale.
     let normalized = if max <= 0.0 {

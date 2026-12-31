@@ -39,6 +39,33 @@ Build on the Rig-board telemetry worktree and bring forward the installed host's
 
 The Rig telemetry branch contains the existing time graphs and shaker trace. An experimental offline replay CLI renders the four initial reference voices, gear shifts and explicitly routed wheel spin, lock, combined spin/lock, traction loss, direct-flag traction control, a speed-band effect, chassis impacts and lateral and longitudinal G-force effects with declared input capabilities, selectable ABS source and envelope, seeded road grain, stale-frame handling, multichannel routes and a PCM peak ceiling. See [the replay format](haptics-replay.md). A per-game/per-car telemetry calibration store supports learning, freeze, reset and persistence; replay can apply RPM, slip and suspension ranges, while wheel-speed and roll use and live integration remain pending. These features are not enabled in the active effect pipeline. Host reconciliation includes the test termination and sink identity behavior described below; remaining catalog, integration, profile and migration work is pending.
 
+## Missing goals and open gaps
+
+As of the localized-speed port (PR #132) the offline effect catalog is complete except for the items below. This section tracks the goals from the ShakeIt feature checklist ([comparison](shakeit-bass-shaker-comparison.md)) and the milestones above that are **not** met, why, and what would unblock them. Nothing unsupported or unvalidated is presented as complete.
+
+### Out of scope (project rules)
+
+- **Custom and formula-driven effects — retired.** The ShakeIt goal included "documented JavaScript and NCalc formula APIs" for formula-driven custom effects that set strength and optional frequency, but AGENTS.md scope forbids adding a formula engine, so the project retired this goal. The standalone QuickJS and bounded NCalc foundations (`shaker_formula.rs`, `shaker_ncalc.rs`) are dead code — declared in `lib.rs` and referenced by nothing — and are candidates for removal. Conditionally-gated effect groups are a separate import concern and remain pending below; retiring formulas does not retire them.
+- **Virtual ABS.** Dead code in SimHub 9.13.15: its container carries no container-metadata attribute so the plugin never registers it, and its effect property is never assigned (CIL-verified, always null). No recoverable behavior; the existing `abs` effect covers the domain.
+
+### Gated (need hardware / sink-level validation that cannot be done offline)
+
+- **Live play-mode integration.** Play mode still runs the legacy engine; the new engine's live adapter is inactive and not selected by play mode. Enabling it requires sink-level output validation.
+- **Migration apply/rollback.** Only `haptics migrate --check` preflight exists. `--apply`, backup, rollback and interrupted-write handling need sink-level equivalence that the offline level model cannot establish.
+- **Live location routing and learned ranges.** Location routing beyond the default set, live sink buses, and use of the other learned calibration ranges are pending in the live path.
+
+### Blocked (need external artifacts that are not available)
+
+- **Capture-dependent verification.** Trigger timing, carrier fidelity and hold/release against SimHub need matched SimHub and game recordings; none are available. `tools/haptics/compare_captures.py` exists but has no real capture to run against, so parity claims stay offline-only.
+- **Mapper-unit and capability-gate verification.** Effect mapper units (yaw sign convention, G-force scaling, landing-force units, the WheelsRumble and capability gates) remain unverified against matched captures.
+
+### Pending and actionable (offline, in scope)
+
+- **Conditional-group import.** The importer resolves unconditional ancestor-group gain and mute; conditional or unknown groups remain unresolved.
+- **Multi-sink route conversion.** ShakeIt's separate effect-to-logical and logical-to-hardware stages, including preset and inherited mappings, cannot yet be represented as complete multi-sink replay routing.
+- **Profile authoring.** Live profile selection and TUI effect editing remain pending; offline replay storage and the management CLI work.
+- **Effect-registry refactor (architecture debt, not a plan milestone).** `haptics_replay.rs` is a ~135 KB monolith with enum+`match` dispatch (no trait/registry), parallel fixed arrays indexed by effect (`gains[EFFECT_COUNT]`), and roughly ten wiring touch points per effect, mirrored again in the live path. A registry/trait refactor would consolidate this; it belongs on its own branch with the same verification rigor, not bundled into feature work.
+
 ## Milestones and verification
 
 1. **Offline reference engine (in progress):** timestamped replay, capability-aware ABS, aggregate and per-corner suspension impacts, road texture, engine and PCM output are implemented. Detectors consume each recorded frame once and advance envelopes between frames. Threshold, gamma, minimum force, bounded spline shaping and pre/post-shaping pitch are available in offline replay. Optional JSONL diagnostics expose trigger source and raw, shaped and post-envelope levels, including each suspension corner, without confusing command levels with PCM peaks. Focused tests cover timing, stale input, shaping and repeatability; legacy sound goldens pass. External reference comparisons and matched-capture timing verification remain pending.

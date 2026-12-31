@@ -8,12 +8,12 @@
 
 use std::time::Duration;
 
+use crate::shaker_common::MAX_FREQUENCY_HZ;
 use crate::shaker_directional::{value, DirectionalValue};
 use crate::shaker_effects::LevelShape;
 
 pub const DEFAULT_FULL_SCALE_FORCE: f64 = 5.0;
 pub const DEFAULT_FREQUENCY_HZ: f64 = 50.0;
-const MAX_FREQUENCY_HZ: f64 = 20_000.0;
 /// Reference hold floor in milliseconds.
 const HOLD_BASE_MS: f64 = 80.0;
 /// Reference additional hold per full-scale force, in milliseconds.
